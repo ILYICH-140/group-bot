@@ -36,7 +36,7 @@ Telegram-бот для автоматизации повседневных пр�
 
 1. Клонируйте репозиторий:
    ```bash
-    git clone https://githubТОЧКАcom/ILYICH-140/group-bot.git
+    git clone https://github.com/ILYICH-140/group-bot.git
     cd group-bot
    ```
 2. Создайте файлы конфигурации из шаблонов:
