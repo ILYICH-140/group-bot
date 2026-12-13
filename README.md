@@ -1,5 +1,15 @@
 # 🎓 Group Manager Bot
 
+<div align="center">
+
+<img src="https://img.shields.io/badge/Go-1.23+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go Version" />
+<img src="https://img.shields.io/github/v/tag/ILYICH-140/group-bot?label=release&color=blue" alt="Release" />
+<img src="https://img.shields.io/github/license/ILYICH-140/group-bot?color=green" alt="License" />
+<img src="https://img.shields.io/badge/Docker-ready-2496ED?style=flat&logo=docker&logoColor=white" alt="Docker" />
+
+</div>
+
+
 Telegram-бот для автоматизации повседневных процессов учебной группы (30+ студентов), разработанный на **Go**. Объединяет электронные очереди на сдачу работ, трекинг посещаемости и рейтинг активности на семинарах.
 
 ## 🚀 Ключевые возможности
@@ -26,8 +36,8 @@ Telegram-бот для автоматизации повседневных пр�
 
 1. Клонируйте репозиторий:
    ```bash
-   git clone https://github.com
-   cd group-bot
+    git clone https://githubТОЧКАcom/ILYICH-140/group-bot.git
+    cd group-bot
    ```
 2. Создайте файлы конфигурации из шаблонов:
    ```bash
