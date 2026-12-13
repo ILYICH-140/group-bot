@@ -1,0 +1,40 @@
+package models
+
+type Student struct {
+	ID             int64
+	TelegramID     int64
+	FullName       string
+	Role           string
+	IsTrusted      bool
+	PhysicsAnswers int // Ответы по физике (текущая тема)
+	HistoryAnswers int // Ответы по истории (текущая тема)
+}
+
+type Queue struct {
+	ID         int64
+	Title      string
+	LessonDate string // YYYY-MM-DD
+	PairNumber int    // Номер пары (1..6)
+	ChatID     int64
+	TopicID    int
+	MessageID  int
+	IsOpen     bool
+	OpenAt     string // Формат "2006-01-02 15:04" или пусто
+}
+
+type QueueEntry struct {
+	ID         int64
+	QueueID    int64
+	StudentID  int64
+	Position   int
+	PartnerID  *int64
+	IsAnswered bool // Сдал / ответил (для статистики в Excel)
+}
+
+type Attendance struct {
+	ID            int64
+	StudentID     int64
+	LessonDate    string // YYYY-MM-DD
+	Status        string // "present", "partial", "absent", "ill"
+	AttendedPairs string // "all", "" или "1,2,4"
+}

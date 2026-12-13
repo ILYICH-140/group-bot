@@ -1,0 +1,6 @@
+.env
+*.db
+students.json
+*.db-shm
+*.db-wal
+bin/
