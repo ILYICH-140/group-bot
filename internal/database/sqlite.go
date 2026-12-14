@@ -3,46 +3,32 @@ package database
 import (
 	"database/sql"
 	"fmt"
-	"os"
+	"group-bot/internal/config"
 
 	_ "github.com/tursodatabase/libsql-client-go/libsql"
 	_ "modernc.org/sqlite"
 )
 
 // InitDB подключается к облачной БД Turso (если задан TURSO_URL) или к локальному файлу SQLite
-func InitDB(dbPath string) (*sql.DB, error) {
-	tursoURL := os.Getenv("TURSO_URL")
-	tursoToken := os.Getenv("TURSO_TOKEN")
-
-	var db *sql.DB
-	var err error
-
-	if tursoURL != "" {
-		connStr := fmt.Sprintf("%s?authToken=%s", tursoURL, tursoToken)
-		db, err = sql.Open("libsql", connStr)
+func InitDB(cfg config.DBConfig) (*sql.DB, error) {
+	var dsn string
+	if cfg.TursoURL != "" && cfg.TursoToken != "" {
+		dsn = fmt.Sprintf("%s?authToken=%s", cfg.TursoURL, cfg.TursoToken)
 	} else {
-		db, err = sql.Open("sqlite", dbPath)
+		dsn = cfg.LocalPath
 	}
 
+	db, err := sql.Open("libsql", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("не удалось открыть БД: %w", err)
-	}
-
-	if err := db.Ping(); err != nil {
-		return nil, fmt.Errorf("ошибка соединения с БД: %w", err)
-	}
-
-	if tursoURL == "" {
-		if _, err := db.Exec("PRAGMA foreign_keys = ON;"); err != nil {
-			return nil, fmt.Errorf("не удалось включить foreign_keys: %w", err)
-		}
-	}
-
-	if err := createTables(db); err != nil {
 		return nil, err
 	}
+	// Один активный канал записи гарантирует отсутствие database is locked при штурме кнопок
+	db.SetMaxOpenConns(1)
 
-	return db, nil
+	if err := db.Ping(); err != nil {
+		return nil, err
+	}
+	return db, createTables(db)
 }
 
 func createTables(db *sql.DB) error {

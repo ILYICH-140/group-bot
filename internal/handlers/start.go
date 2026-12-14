@@ -13,25 +13,83 @@ import (
 	tele "gopkg.in/telebot.v3"
 )
 
-// BotHandler хранит общие зависимости (БД, ID главного админа и состояния диалогов)
+type queueTask struct {
+	fn   func()
+	done chan struct{}
+}
+
 type BotHandler struct {
 	DB          *sql.DB
 	AdminID     int64
 	AllowGuests bool
 
-	mu       sync.RWMutex
-	states   map[int64]string
-	confirms map[string]time.Time
+	mu            sync.RWMutex
+	states        map[int64]string
+	confirms      map[string]time.Time
+	editTimers    map[int64]*time.Timer
+	studentsCache map[int64]*models.Student
+	ingressQueue  chan queueTask
 }
 
 func NewBotHandler(db *sql.DB, adminID int64, allowGuests bool) *BotHandler {
-	return &BotHandler{
-		DB:          db,
-		AdminID:     adminID,
-		AllowGuests: allowGuests,
-		states:      make(map[int64]string),
-		confirms:    make(map[string]time.Time),
+	h := &BotHandler{
+		DB:            db,
+		AdminID:       adminID,
+		AllowGuests:   allowGuests,
+		states:        make(map[int64]string),
+		confirms:      make(map[string]time.Time),
+		editTimers:    make(map[int64]*time.Timer),
+		studentsCache: make(map[int64]*models.Student),
+		ingressQueue:  make(chan queueTask, 2048), // Буфер на 2048 одновременных нажатий
 	}
+	h.ReloadStudentsCache()
+	go h.runQueueWorker()
+	return h
+}
+
+// runQueueWorker строго последовательно (FIFO) обрабатывает мутации очередей
+func (h *BotHandler) runQueueWorker() {
+	for task := range h.ingressQueue {
+		task.fn()
+		close(task.done)
+	}
+}
+
+func (h *BotHandler) enqueueMutation(fn func()) {
+	task := queueTask{fn: fn, done: make(chan struct{})}
+	h.ingressQueue <- task
+	<-task.done
+}
+
+func (h *BotHandler) ReloadStudentsCache() {
+	list, err := database.GetAllStudents(h.DB)
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.studentsCache = make(map[int64]*models.Student, len(list))
+	for i := range list {
+		s := list[i]
+		h.studentsCache[s.TelegramID] = &s
+	}
+}
+
+func (h *BotHandler) GetCachedStudent(tgID int64) (*models.Student, error) {
+	h.mu.RLock()
+	st, ok := h.studentsCache[tgID]
+	h.mu.RUnlock()
+	if ok {
+		return st, nil
+	}
+	// Fallback в БД (например, если зашёл гость при ALLOW_GUESTS=true)
+	st, err := database.GetStudentByTelegramID(h.DB, tgID)
+	if err == nil && st != nil {
+		h.mu.Lock()
+		h.studentsCache[tgID] = st
+		h.mu.Unlock()
+	}
+	return st, err
 }
 
 func (h *BotHandler) checkConfirm(userID int64, actionKey string) bool {

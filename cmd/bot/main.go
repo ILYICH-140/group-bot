@@ -4,7 +4,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,19 +16,19 @@ import (
 )
 
 func main() {
-	cfg, err := config.Load(".env")
+	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("Ошибка конфигурации: %v", err)
 	}
 
-	db, err := database.InitDB(cfg.DBPath)
+	db, err := database.InitDB(cfg.DB)
 	if err != nil {
 		log.Fatalf("Ошибка базы данных: %v", err)
 	}
 	defer db.Close()
 
 	// Загружаем список из 31 студента группы в БД
-	if err := database.SeedStudents(db, cfg.AdminID, cfg.DeputyID); err != nil {
+	if err := database.SeedStudents(db, cfg.Students, cfg.AdminID, cfg.DeputyID); err != nil {
 		log.Fatalf("Ошибка загрузки списка группы: %v", err)
 	}
 	log.Println("База данных SQLite и список группы успешно подключены!")
@@ -141,16 +140,12 @@ func main() {
 	log.Println("Бот запущен и ждёт сообщений...")
 	// Заглушка HTTP-сервера для бесплатного тарифа Web Service (Render)
 	go func() {
-		port := os.Getenv("PORT")
-		if port == "" {
-			port = "8080"
-		}
 		http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("Bot is alive!"))
 		})
-		log.Printf("HTTP-сервер для healthcheck запущен на порту %s", port)
-		_ = http.ListenAndServe(":"+port, nil)
+		log.Printf("HTTP-сервер для healthcheck запущен на порту %s", cfg.HTTPPort)
+		_ = http.ListenAndServe(":"+cfg.HTTPPort, nil)
 	}()
 
 	b.Start()

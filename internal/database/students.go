@@ -2,11 +2,9 @@ package database
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 
+	"group-bot/internal/config"
 	"group-bot/internal/models"
 )
 
@@ -25,27 +23,9 @@ func GetStudentByTelegramID(db *sql.DB, tgID int64) (*models.Student, error) {
 	return &s, nil
 }
 
-type seedStudent struct {
-	Name string `json:"name"`
-	ID   int64  `json:"id"`
-}
-
-func SeedStudents(db *sql.DB, adminID int64, deputyID int64) error {
-	var rawData []byte
-	var err error
-
-	if envJSON := os.Getenv("STUDENTS_JSON"); envJSON != "" {
-		rawData = []byte(envJSON)
-	} else {
-		rawData, err = os.ReadFile("students.json")
-		if err != nil {
-			return nil // В облаке Render список уже загружен в Turso
-		}
-	}
-
-	var group []seedStudent
-	if err := json.Unmarshal(rawData, &group); err != nil {
-		return fmt.Errorf("ошибка парсинга списка студентов: %w", err)
+func SeedStudents(db *sql.DB, students []config.SeedStudent, adminID int64, deputyID int64) error {
+	if len(students) == 0 {
+		return nil
 	}
 
 	tx, err := db.Begin()
@@ -55,7 +35,7 @@ func SeedStudents(db *sql.DB, adminID int64, deputyID int64) error {
 	defer tx.Rollback()
 
 	query := `INSERT OR IGNORE INTO students (telegram_id, full_name, role) VALUES (?, ?, ?)`
-	for _, s := range group {
+	for _, s := range students {
 		role := "student"
 		if s.ID == adminID || (deputyID != 0 && s.ID == deputyID) {
 			role = "admin"

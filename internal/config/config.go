@@ -2,43 +2,56 @@ package config
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 )
 
+type SeedStudent struct {
+	Name string `json:"name"`
+	ID   int64  `json:"id"`
+}
+
+type DBConfig struct {
+	LocalPath  string
+	TursoURL   string
+	TursoToken string
+}
+
 type Config struct {
 	BotToken    string
-	DBPath      string
+	ProxyURL    string
+	HTTPPort    string
 	AdminID     int64
 	DeputyID    int64
 	AllowGuests bool
-	ProxyURL    string
+	DB          DBConfig
+	Students    []SeedStudent
 }
 
-func Load(envPath string) (*Config, error) {
-	if file, err := os.Open(envPath); err == nil {
-		defer file.Close()
-		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			parts := strings.SplitN(line, "=", 2)
-			if len(parts) == 2 {
-				os.Setenv(strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]))
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			return nil, fmt.Errorf("ошибка чтения файла %s: %w", envPath, err)
-		}
-	}
+func Load() (*Config, error) {
+	loadDotEnv(".env")
 
 	token := os.Getenv("BOT_TOKEN")
 	if token == "" {
-		return nil, fmt.Errorf("не задан BOT_TOKEN в файле .env")
+		return nil, fmt.Errorf("BOT_TOKEN не задан в окружении")
+	}
+
+	adminID, err := strconv.ParseInt(os.Getenv("ADMIN_ID"), 10, 64)
+	if err != nil || adminID == 0 {
+		return nil, fmt.Errorf("некорректный ADMIN_ID")
+	}
+
+	var deputyID int64
+	if depStr := os.Getenv("DEPUTY_ID"); depStr != "" {
+		deputyID, _ = strconv.ParseInt(depStr, 10, 64)
+	}
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
 	}
 
 	dbPath := os.Getenv("DB_PATH")
@@ -46,17 +59,67 @@ func Load(envPath string) (*Config, error) {
 		dbPath = "bot.db"
 	}
 
-	adminIDStr := os.Getenv("ADMIN_ID")
-	adminID, _ := strconv.ParseInt(adminIDStr, 10, 64)
-
-	deputyID, _ := strconv.ParseInt(os.Getenv("DEPUTY_ID"), 10, 64)
+	students, err := loadSeedStudents()
+	if err != nil {
+		return nil, err
+	}
 
 	return &Config{
 		BotToken:    token,
-		DBPath:      dbPath,
+		ProxyURL:    os.Getenv("PROXY_URL"),
+		HTTPPort:    port,
 		AdminID:     adminID,
 		DeputyID:    deputyID,
 		AllowGuests: os.Getenv("ALLOW_GUESTS") == "true",
-		ProxyURL:    os.Getenv("PROXY_URL"),
+		DB: DBConfig{
+			LocalPath:  dbPath,
+			TursoURL:   os.Getenv("TURSO_URL"),
+			TursoToken: os.Getenv("TURSO_TOKEN"),
+		},
+		Students: students,
 	}, nil
+}
+
+func loadSeedStudents() ([]SeedStudent, error) {
+	var rawData []byte
+	var err error
+
+	if envJSON := os.Getenv("STUDENTS_JSON"); envJSON != "" {
+		rawData = []byte(envJSON)
+	} else {
+		rawData, err = os.ReadFile("students.json")
+		if err != nil {
+			return nil, nil // В облаке Render список уже сохранён в Turso
+		}
+	}
+
+	var list []SeedStudent
+	if err := json.Unmarshal(rawData, &list); err != nil {
+		return nil, fmt.Errorf("ошибка парсинга списка студентов: %w", err)
+	}
+	return list, nil
+}
+
+func loadDotEnv(filename string) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok {
+			key := strings.TrimSpace(k)
+			val := strings.Trim(strings.TrimSpace(v), `"'`)
+			if os.Getenv(key) == "" {
+				_ = os.Setenv(key, val)
+			}
+		}
+	}
+	_ = scanner.Err()
 }

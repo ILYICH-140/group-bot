@@ -20,7 +20,7 @@ func (h *BotHandler) HandleSetTopic(c tele.Context) error {
 		return c.Send("Эту команду нужно отправить прямо в нужный топик группового чата!")
 	}
 
-	student, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil || student.Role != "admin" {
 		return nil
 	}
@@ -39,7 +39,7 @@ func (h *BotHandler) HandleSetTopic(c tele.Context) error {
 }
 
 func (h *BotHandler) HandleQueuesMenu(c tele.Context) error {
-	student, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil {
 		return nil
 	}
@@ -80,9 +80,22 @@ func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student, i
 
 func (h *BotHandler) HandleQueueCallback(c tele.Context) error {
 	unique := strings.TrimSpace(c.Callback().Unique)
+
+	if unique == "q_join" || unique == "q_leave" || unique == "q_skip" || unique == "q_kick" {
+		var resErr error
+		h.enqueueMutation(func() {
+			resErr = h.handleQueueCallbackSafe(c)
+		})
+		return resErr
+	}
+	return h.handleQueueCallbackSafe(c)
+}
+
+func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
+	unique := strings.TrimSpace(c.Callback().Unique)
 	data := strings.TrimSpace(c.Callback().Data)
 
-	student, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil {
 		return c.Respond(&tele.CallbackResponse{Text: "Ошибка БД"})
 	}
@@ -93,7 +106,8 @@ func (h *BotHandler) HandleQueueCallback(c tele.Context) error {
 			name = c.Sender().Username
 		}
 		_ = database.CreateStudent(h.DB, c.Sender().ID, name, "student")
-		student, _ = database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+		student, _ = h.GetCachedStudent(c.Sender().ID)
+
 	}
 	if student == nil {
 		return c.Respond(&tele.CallbackResponse{Text: "Тебя нет в списке группы!", ShowAlert: true})
@@ -304,7 +318,7 @@ func (h *BotHandler) HandleQueueCallback(c tele.Context) error {
 			_ = c.Respond(&tele.CallbackResponse{Text: "Удалён!"})
 			c.Callback().Data = parts[0]
 			c.Callback().Unique = "q_members"
-			return h.HandleQueueCallback(c)
+			return h.handleQueueCallbackSafe(c)
 		}
 
 	}
@@ -373,10 +387,32 @@ func (h *BotHandler) BuildQueueHTMLText(q *models.Queue) string {
 }
 
 func (h *BotHandler) RefreshTopicQueueMessage(b *tele.Bot, q *models.Queue) error {
-	if q.ChatID == 0 || q.MessageID == 0 {
+	if q == nil || q.ChatID == 0 || q.MessageID == 0 {
 		return nil
 	}
 
+	h.mu.Lock()
+	if timer, exists := h.editTimers[q.ID]; exists {
+		timer.Stop()
+	}
+
+	qID := q.ID
+	h.editTimers[qID] = time.AfterFunc(1500*time.Millisecond, func() {
+		h.mu.Lock()
+		delete(h.editTimers, qID)
+		h.mu.Unlock()
+
+		freshQ, err := database.GetQueueByID(h.DB, qID)
+		if err == nil && freshQ != nil {
+			_ = h.executeTopicQueueRefresh(b, freshQ)
+		}
+	})
+	h.mu.Unlock()
+
+	return nil
+}
+
+func (h *BotHandler) executeTopicQueueRefresh(b *tele.Bot, q *models.Queue) error {
 	text := h.BuildQueueHTMLText(q)
 	menu := &tele.ReplyMarkup{}
 	if q.IsOpen {
