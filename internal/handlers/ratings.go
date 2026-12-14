@@ -13,7 +13,7 @@ import (
 
 // HandleRatingsMenu открывается по нажатию кнопки "📊 Рейтинг ответов"
 func (h *BotHandler) HandleRatingsMenu(c tele.Context) error {
-	student, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil {
 		return nil
 	}
@@ -94,7 +94,7 @@ func (h *BotHandler) renderRatingCard(c tele.Context, viewer *models.Student, su
 	menu.Inline(rows...)
 
 	if isEdit {
-		return c.Edit(sb.String(), menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, sb.String(), menu, tele.ModeMarkdown)
 	}
 	return c.Send(sb.String(), menu, tele.ModeMarkdown)
 }
@@ -103,7 +103,7 @@ func (h *BotHandler) HandleRatingCallback(c tele.Context) error {
 	unique := strings.TrimSpace(c.Callback().Unique)
 	data := strings.TrimSpace(c.Callback().Data)
 
-	viewer, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	viewer, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || viewer == nil {
 		return c.Respond()
 	}
@@ -174,5 +174,5 @@ func (h *BotHandler) renderRatingEditList(c tele.Context, subject string) error 
 	if subject == "history" {
 		subjName = "Истории"
 	}
-	return c.Edit(fmt.Sprintf("✍️ **Начисление баллов по %s:**", subjName), menu, tele.ModeMarkdown)
+	return h.sendOrEdit(c, fmt.Sprintf("✍️ **Начисление баллов по %s:**", subjName), menu, tele.ModeMarkdown)
 }

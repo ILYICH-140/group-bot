@@ -88,5 +88,9 @@ func createTables(db *sql.DB) error {
 		return fmt.Errorf("ошибка создания таблиц: %w", err)
 	}
 
+	_, _ = db.Exec(`ALTER TABLE students ADD COLUMN is_ill BOOLEAN NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE students ADD COLUMN remind_enabled BOOLEAN NOT NULL DEFAULT 1`)
+
 	return nil
+
 }

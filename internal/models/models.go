@@ -6,8 +6,10 @@ type Student struct {
 	FullName       string
 	Role           string
 	IsTrusted      bool
-	PhysicsAnswers int // Ответы по физике (текущая тема)
-	HistoryAnswers int // Ответы по истории (текущая тема)
+	IsIll          bool // Длительный больничный (автопроставление отсутствия и отключение напоминаний)
+	RemindEnabled  bool // Утренняя напоминалка в 08:00 (Пн–Сб)
+	PhysicsAnswers int  // Ответы по физике (текущая тема)
+	HistoryAnswers int  // Ответы по истории (текущая тема)
 }
 
 type Queue struct {

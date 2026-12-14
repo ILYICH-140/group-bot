@@ -73,9 +73,9 @@ func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student, i
 	}
 
 	if isEdit {
-		return c.Edit(text, menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 	}
-	return c.Send(text, menu, tele.ModeMarkdown)
+	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
 func (h *BotHandler) HandleQueueCallback(c tele.Context) error {
@@ -183,7 +183,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 		rows = append(rows, menu.Row(menu.Data("⬅️ Отмена", "q_list", "")))
 		menu.Inline(rows...)
-		return c.Edit("📅 **Создание очереди (Шаг 1/4)**\nВыбери дату проведения пары:", menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, "📅 **Создание очереди (Шаг 1/4)**\nВыбери дату проведения пары:", menu, tele.ModeMarkdown)
 
 	case "q_new_date":
 		if student.Role != "admin" {
@@ -201,7 +201,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 			))
 		}
 		menu.Inline(rows...)
-		return c.Edit("⏰ **Создание очереди (Шаг 2/4)**\nВыбери время проведения пары:", menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, "⏰ **Создание очереди (Шаг 2/4)**\nВыбери время проведения пары:", menu, tele.ModeMarkdown)
 
 	case "q_new_pair":
 		if student.Role != "admin" {
@@ -221,7 +221,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 				menu.Data("⌨️ Своё время (ЧЧ:ММ)", "q_new_open", data+"|custom"),
 			),
 		)
-		return c.Edit("⏳ **Создание очереди (Шаг 3/4)**\nКогда открыть запись для студентов?", menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, "⏳ **Создание очереди (Шаг 3/4)**\nКогда открыть запись для студентов?", menu, tele.ModeMarkdown)
 
 	case "q_new_open":
 		if student.Role != "admin" {
@@ -232,10 +232,10 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		// parts: [date, pairNum, openMode]
 		if len(parts) == 3 && parts[2] == "custom" {
 			h.setState(c.Sender().ID, fmt.Sprintf("wait_queue_time:%s|%s", parts[0], parts[1]))
-			return c.Edit("⌨️ Введи время открытия записи на **сегодня** в формате `ЧЧ:ММ` (например: `20:30`):", tele.ModeMarkdown)
+			return h.sendOrEdit(c, "⌨️ Введи время открытия записи на **сегодня** в формате `ЧЧ:ММ` (например: `20:30`):", tele.ModeMarkdown)
 		}
 		h.setState(c.Sender().ID, "wait_queue_title:"+data)
-		return c.Edit("✍️ **Создание очереди (Шаг 4/4)**\nОтправь в чат **название предмета/очереди** (например: `АиСД защита праки`):", tele.ModeMarkdown)
+		return h.sendOrEdit(c, "✍️ **Создание очереди (Шаг 4/4)**\nОтправь в чат **название предмета/очереди** (например: `АиСД защита праки`):", tele.ModeMarkdown)
 
 	case "q_view":
 		qID, _ := strconv.ParseInt(data, 10, 64)
@@ -299,7 +299,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 		rows = append(rows, menu.Row(menu.Data("⬅️ Назад", "q_view", data)))
 		menu.Inline(rows...)
-		return c.Edit("👥 **Участники**\nНажми дважды за 5 сек на фамилию для удаления:", menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, "👥 **Участники**\nНажми дважды за 5 сек на фамилию для удаления:", menu, tele.ModeMarkdown)
 
 	case "q_kick":
 		if student.Role != "admin" {
@@ -345,7 +345,7 @@ func (h *BotHandler) renderQueueManageCard(c tele.Context, student *models.Stude
 	rows = append(rows, menu.Row(menu.Data("⬅️ К списку очередей", "q_list", "")))
 	menu.Inline(rows...)
 
-	return c.Edit(text, menu, tele.ModeHTML)
+	return h.sendOrEdit(c, text, menu, tele.ModeHTML)
 }
 
 func (h *BotHandler) BuildQueueHTMLText(q *models.Queue) string {

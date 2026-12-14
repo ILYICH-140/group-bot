@@ -53,7 +53,7 @@ func (h *BotHandler) HandleAttendanceMenu(c tele.Context) error {
 
 // renderAttendanceCard строит текст и inline-клавиатуру строго на сегодняшний день
 func (h *BotHandler) renderAttendanceCard(c tele.Context, date string, isEdit bool) error {
-	student, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil {
 		return c.Send("Сначала зарегистрируйся через /start")
 	}
@@ -99,9 +99,9 @@ func (h *BotHandler) renderAttendanceCard(c tele.Context, date string, isEdit bo
 	text := fmt.Sprintf("%s\nСтудент: **%s**\nТекущий статус: **%s**\n\nВыбери свой статус на этот день:", dateHeader, student.FullName, statusText)
 
 	if isEdit {
-		return c.Edit(text, menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 	}
-	return c.Send(text, menu, tele.ModeMarkdown)
+	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
 // HandleAttendanceCallback обрабатывает нажатия на inline-кнопки посещаемости
@@ -109,7 +109,7 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 	unique := strings.TrimSpace(c.Callback().Unique)
 	data := strings.TrimSpace(c.Callback().Data)
 
-	student, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil {
 		return c.Respond(&tele.CallbackResponse{Text: "Ошибка профиля"})
 	}
@@ -198,7 +198,7 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 
 		_ = c.Respond()
 		text := fmt.Sprintf("🌗 **Частичное присутствие (%s)**\nОтметь интервалы времени, когда ты **будешь** на занятиях, и нажми «Сохранить»:", formatDisplayDate(date))
-		return c.Edit(text, menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 
 	case "att_pick_day":
 		_ = c.Respond()
@@ -214,7 +214,7 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 			rows = append(rows, menu.Row(menu.Data(label, "att_back", d.Format("2006-01-02"))))
 		}
 		menu.Inline(rows...)
-		return c.Edit("🗓 **Выбери дату**, на которую хочешь отметить посещаемость:", menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, "🗓 **Выбери дату**, на которую хочешь отметить посещаемость:", menu, tele.ModeMarkdown)
 
 	case "att_part_save":
 		parts := strings.Split(data, "|")

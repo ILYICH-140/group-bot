@@ -165,7 +165,7 @@ type QueueParticipant struct {
 
 func GetQueueParticipants(db *sql.DB, q *models.Queue) ([]QueueParticipant, error) {
 	query := `
-	SELECT qe.id, s.id, s.telegram_id, s.full_name, qe.position, s.is_trusted
+	SELECT qe.id, s.id, s.telegram_id, s.full_name, qe.position, s.is_trusted, s.is_ill
 	FROM queue_entries qe
 	JOIN students s ON s.id = qe.student_id
 	WHERE qe.queue_id = ?
@@ -181,12 +181,17 @@ func GetQueueParticipants(db *sql.DB, q *models.Queue) ([]QueueParticipant, erro
 	for rows.Next() {
 		var p QueueParticipant
 		var isTrusted bool
-		if err := rows.Scan(&p.EntryID, &p.StudentID, &p.TelegramID, &p.FullName, &p.Position, &isTrusted); err != nil {
+		var isIll bool
+		if err := rows.Scan(&p.EntryID, &p.StudentID, &p.TelegramID, &p.FullName, &p.Position, &isTrusted, &isIll); err != nil {
 			return nil, err
 		}
 
-		att, _ := GetAttendance(db, p.StudentID, q.LessonDate)
-		p.IsPresent = checkStudentPresence(isTrusted, att, q.PairNumber)
+		if isIll {
+			p.IsPresent = false
+		} else {
+			att, _ := GetAttendance(db, p.StudentID, q.LessonDate)
+			p.IsPresent = checkStudentPresence(isTrusted, att, q.PairNumber)
+		}
 		list = append(list, p)
 	}
 	return list, rows.Err()
@@ -295,4 +300,40 @@ func SkipOnePosition(db *sql.DB, queueID, studentID int64) error {
 	}
 
 	return tx.Commit()
+}
+
+type StudentQueueInfo struct {
+	QueueID    int64
+	Title      string
+	LessonDate string
+	PairNumber int
+	Position   int
+	TotalCount int
+}
+
+// GetStudentActiveQueues возвращает все открытые очереди, в которых сейчас записан студент
+func GetStudentActiveQueues(db *sql.DB, studentID int64) ([]StudentQueueInfo, error) {
+	query := `
+	SELECT q.id, q.title, q.lesson_date, q.pair_number, qe.position,
+	       (SELECT COUNT(*) FROM queue_entries WHERE queue_id = q.id) AS total_count
+	FROM queue_entries qe
+	JOIN queues q ON q.id = qe.queue_id
+	WHERE qe.student_id = ? AND q.is_open = 1
+	ORDER BY q.lesson_date ASC, q.pair_number ASC`
+
+	rows, err := db.Query(query, studentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []StudentQueueInfo
+	for rows.Next() {
+		var item StudentQueueInfo
+		if err := rows.Scan(&item.QueueID, &item.Title, &item.LessonDate, &item.PairNumber, &item.Position, &item.TotalCount); err != nil {
+			return nil, err
+		}
+		list = append(list, item)
+	}
+	return list, rows.Err()
 }

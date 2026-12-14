@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -89,6 +90,10 @@ func main() {
 	b.Handle("📋 Очереди", h.HandleQueuesMenu)
 	b.Handle("👑 Панель старосты", h.HandleAdminMenu)
 	b.Handle("📊 Рейтинг ответов", h.HandleRatingsMenu)
+	b.Handle("👤 Мой профиль", h.HandleProfile)
+	b.Handle(&tele.InlineButton{Unique: "prof_toggle_ill"}, h.HandleProfileCallback)
+	b.Handle(&tele.InlineButton{Unique: "prof_toggle_remind"}, h.HandleProfileCallback)
+	b.Handle(&tele.InlineButton{Unique: "prof_refresh"}, h.HandleProfileCallback)
 	b.Handle(tele.OnText, h.HandleText)
 
 	// Единый маршрутизатор inline-кнопок (напрямую парсим сырой Data от Telegram)
@@ -122,6 +127,9 @@ func main() {
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		lastRemindDate := ""
+		lastIllDate := ""
+
 		for range ticker.C {
 			nowStr := time.Now().Format("2006-01-02 15:04")
 			readyQueues, err := database.GetQueuesReadyToOpen(db, nowStr)
@@ -133,6 +141,61 @@ func main() {
 				q.IsOpen = true
 				q.OpenAt = ""
 				_ = h.RefreshTopicQueueMessage(b, &q)
+			}
+			now := time.Now()
+			today := now.Format("2006-01-02")
+
+			// Автопродление больничного раз в день (после 00:05)
+			if lastIllDate != today && now.Hour() == 0 && now.Minute() >= 5 {
+				lastIllDate = today
+				if students, err := database.GetAllStudents(db); err == nil {
+					for _, s := range students {
+						if s.IsIll {
+							_ = database.SetAttendance(db, s.ID, today, "ill", "")
+						}
+					}
+				}
+			}
+
+			// Мягкий утренний чек-ин в 08:00 (Пн–Сб)
+			if now.Weekday() != time.Sunday && now.Hour() == 8 && now.Minute() == 0 && lastRemindDate != today {
+				lastRemindDate = today
+				if students, err := database.GetAllStudents(db); err == nil {
+					for _, s := range students {
+						if !s.RemindEnabled || s.IsIll {
+							continue
+						}
+						att, _ := database.GetAttendance(db, s.ID, today)
+						if att != nil {
+							continue
+						}
+
+						recipient := &tele.User{ID: s.TelegramID}
+						menu := &tele.ReplyMarkup{}
+						if s.IsTrusted {
+							menu.Inline(
+								menu.Row(
+									menu.Data("❌ Сегодня пропускаю", "att_set", today+"|absent"),
+									menu.Data("🕒 Выбрать пары", "att_partial_menu", today),
+								),
+							)
+							msg := fmt.Sprintf("⭐ **Доброе утро!** По статусу «Надёжный» ты автоматически записан на все пары сегодня (%s).\n\nЕсли планы изменились и ты пропускаешь — нажми кнопку ниже:", now.Format("02.01"))
+							_, _ = b.Send(recipient, msg, menu, tele.ModeMarkdown)
+						} else {
+							menu.Inline(
+								menu.Row(
+									menu.Data("✅ Буду весь день", "att_set", today+"|present"),
+									menu.Data("❌ Отсутствую", "att_set", today+"|absent"),
+								),
+								menu.Row(
+									menu.Data("🕒 Выбрать пары", "att_partial_menu", today),
+								),
+							)
+							msg := fmt.Sprintf("⏰ **Доброе утро!** Не забудь отметиться на пары сегодня (%s):", now.Format("02.01"))
+							_, _ = b.Send(recipient, msg, menu, tele.ModeMarkdown)
+						}
+					}
+				}
 			}
 		}
 	}()

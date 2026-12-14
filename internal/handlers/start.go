@@ -83,7 +83,7 @@ func (h *BotHandler) GetCachedStudent(tgID int64) (*models.Student, error) {
 		return st, nil
 	}
 	// Fallback в БД (например, если зашёл гость при ALLOW_GUESTS=true)
-	st, err := database.GetStudentByTelegramID(h.DB, tgID)
+	st, err := h.GetCachedStudent(tgID)
 	if err == nil && st != nil {
 		h.mu.Lock()
 		h.studentsCache[tgID] = st
@@ -130,7 +130,7 @@ func (h *BotHandler) HandleStart(c tele.Context) error {
 	}
 
 	tgID := c.Sender().ID
-	student, err := database.GetStudentByTelegramID(h.DB, tgID)
+	student, err := h.GetCachedStudent(tgID)
 	if err != nil {
 		return c.Send("Ошибка при обращении к базе данных.")
 	}
@@ -225,28 +225,150 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 	return nil
 }
 
-// sendMainMenu отправляет главное меню с кнопками в зависимости от роли
-func (h *BotHandler) sendMainMenu(c tele.Context, s *models.Student) error {
-	menu := &tele.ReplyMarkup{ResizeKeyboard: true}
+// sendOrEdit редактирует сообщение при клике по inline-кнопке или отправляет новое при вводе текста
+func (h *BotHandler) sendOrEdit(c tele.Context, text string, opts ...interface{}) error {
+	if c.Callback() != nil {
+		if err := c.Edit(text, opts...); err == nil {
+			return nil
+		}
+	}
+	return c.Send(text, opts...)
+}
 
-	btnAttend := menu.Text("📅 Моя посещаемость")
-	btnQueues := menu.Text("📋 Очереди")
-	btnRatings := menu.Text("📊 Рейтинг ответов")
+// sendMainMenu отправляет или обновляет главное меню
+func (h *BotHandler) sendMainMenu(c tele.Context, s *models.Student) error {
+	replyMenu := &tele.ReplyMarkup{ResizeKeyboard: true}
+	btnAttend := replyMenu.Text("📅 Моя посещаемость")
+	btnQueues := replyMenu.Text("📋 Очереди")
+	btnRatings := replyMenu.Text("📊 Рейтинг ответов")
+	btnProfile := replyMenu.Text("👤 Мой профиль")
 
 	if s.Role == "admin" {
-		btnAdmin := menu.Text("👑 Панель старосты")
-		menu.Reply(
-			menu.Row(btnAttend, btnQueues),
-			menu.Row(btnRatings),
-			menu.Row(btnAdmin),
+		btnAdmin := replyMenu.Text("👑 Панель старосты")
+		replyMenu.Reply(
+			replyMenu.Row(btnAttend, btnQueues),
+			replyMenu.Row(btnRatings, btnProfile),
+			replyMenu.Row(btnAdmin),
 		)
 	} else {
-		menu.Reply(
-			menu.Row(btnAttend, btnQueues),
-			menu.Row(btnRatings),
+		replyMenu.Reply(
+			replyMenu.Row(btnAttend, btnQueues),
+			replyMenu.Row(btnRatings, btnProfile),
 		)
 	}
 
 	text := fmt.Sprintf("👋 Привет, **%s**!\nВыбери нужное действие в меню ниже:", s.FullName)
-	return c.Send(text, menu, tele.ModeMarkdown)
+	return h.sendOrEdit(c, text, replyMenu, tele.ModeMarkdown)
+}
+
+// HandleProfile открывает экран «👤 Мой профиль»
+func (h *BotHandler) HandleProfile(c tele.Context) error {
+	if c.Chat().Type != tele.ChatPrivate {
+		return nil
+	}
+
+	student, err := h.GetCachedStudent(c.Sender().ID)
+	if err != nil || student == nil {
+		return nil
+	}
+
+	trustText := "👤 **Обычный режим**\n_Отмечайся на пары каждый учебный день или заранее на неделю вперёд._"
+	if student.IsTrusted {
+		trustText = "⭐ **Надёжный студент**\n_Если не отметишься с утра, бот автоматически засчитает присутствие на всех парах. Отмечайся только при пропусках._"
+	}
+
+	today := time.Now().Format("2006-01-02")
+	todayStatus := "⚠️ Не отмечен на сегодня"
+	if student.IsIll {
+		todayStatus = "🤒 **На больничном** (автопродление каждый день)"
+	} else {
+		att, _ := database.GetAttendance(h.DB, student.ID, today)
+		if att != nil {
+			switch att.Status {
+			case "present":
+				todayStatus = "✅ Буду весь день"
+			case "absent":
+				todayStatus = "❌ Отсутствую весь день"
+			case "ill":
+				todayStatus = "🤒 На больничном"
+			case "partial":
+				todayStatus = fmt.Sprintf("🕒 Буду на парах: %s", att.AttendedPairs)
+			}
+		} else if student.IsTrusted {
+			todayStatus = "✅ Автоподтверждено (надёжный)"
+		}
+	}
+
+	queues, _ := database.GetStudentActiveQueues(h.DB, student.ID)
+	queuesText := "_Активных записей в очередях нет_"
+	if len(queues) > 0 {
+		var lines []string
+		for _, q := range queues {
+			lines = append(lines, fmt.Sprintf("• **%s** (%d пара) — место **#%d** из %d", q.Title, q.PairNumber, q.Position, q.TotalCount))
+		}
+		queuesText = strings.Join(lines, "\n")
+	}
+
+	remindLabel := "🔔 Напоминалка (08:00): ВКЛ"
+	if !student.RemindEnabled {
+		remindLabel = "🔕 Напоминалка (08:00): ВЫКЛ"
+	}
+
+	illLabel := "🤒 Я на больничном"
+	if student.IsIll {
+		illLabel = "✅ Я выздоровел"
+	}
+
+	menu := &tele.ReplyMarkup{}
+	menu.Inline(
+		menu.Row(menu.Data(illLabel, "prof_toggle_ill")),
+		menu.Row(menu.Data(remindLabel, "prof_toggle_remind")),
+		menu.Row(menu.Data("🔄 Обновить профиль", "prof_refresh")),
+	)
+
+	text := fmt.Sprintf(
+		"👤 **Профиль: %s**\n\n%s\n\n📅 **Сегодня (%s):** %s\n📊 **Ответы:** ⚛️ Физика: **%d** | 📜 История: **%d**\n\n📋 **Мои активные очереди:**\n%s",
+		student.FullName,
+		trustText,
+		time.Now().Format("02.01"),
+		todayStatus,
+		student.PhysicsAnswers,
+		student.HistoryAnswers,
+		queuesText,
+	)
+
+	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
+}
+
+// HandleProfileCallback обрабатывает кнопки внутри профиля
+func (h *BotHandler) HandleProfileCallback(c tele.Context) error {
+	unique := strings.TrimSpace(c.Callback().Unique)
+	student, err := h.GetCachedStudent(c.Sender().ID)
+	if err != nil || student == nil {
+		return c.Respond()
+	}
+
+	switch unique {
+	case "prof_toggle_ill":
+		if err := database.ToggleIll(h.DB, student.ID); err == nil {
+			h.ReloadStudentsCache()
+			updated, _ := h.GetCachedStudent(c.Sender().ID)
+			if updated != nil && updated.IsIll {
+				today := time.Now().Format("2006-01-02")
+				_ = database.SetAttendance(h.DB, student.ID, today, "ill", "")
+				_ = c.Respond(&tele.CallbackResponse{Text: "Режим больничного включён"})
+			} else {
+				_ = c.Respond(&tele.CallbackResponse{Text: "С выздоровлением! Режим отключён"})
+			}
+		}
+	case "prof_toggle_remind":
+		if err := database.ToggleRemind(h.DB, student.ID); err == nil {
+			h.ReloadStudentsCache()
+			_ = c.Respond(&tele.CallbackResponse{Text: "Настройка напоминаний обновлена"})
+		}
+	case "prof_refresh":
+		_ = c.Respond(&tele.CallbackResponse{Text: "Профиль обновлён"})
+	}
+
+	return h.HandleProfile(c)
 }

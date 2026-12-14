@@ -12,7 +12,7 @@ import (
 
 // HandleAdminMenu открывается при нажатии на "👑 Панель старосты"
 func (h *BotHandler) HandleAdminMenu(c tele.Context) error {
-	student, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil || student.Role != "admin" {
 		return nil // Игнорируем, если нажал не админ
 	}
@@ -38,14 +38,14 @@ func (h *BotHandler) renderAdminMenu(c tele.Context, isEdit bool) error {
 
 	text := "👑 **Панель старосты**\nВыбери инструмент управления группой:"
 	if isEdit {
-		return c.Edit(text, menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 	}
-	return c.Send(text, menu, tele.ModeMarkdown)
+	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
 // HandleAdminCallback обрабатывает нажатия внутри панели старосты
 func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
-	student, err := database.GetStudentByTelegramID(h.DB, c.Sender().ID)
+	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil || student.Role != "admin" {
 		return c.Respond(&tele.CallbackResponse{Text: "Нет прав доступа"})
 	}
@@ -63,7 +63,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		_ = c.Respond()
 		students, err := database.GetAllStudents(h.DB)
 		if err != nil {
-			return c.Edit("Ошибка загрузки списка группы.")
+			return h.sendOrEdit(c, "Ошибка загрузки списка группы.")
 		}
 
 		var sb strings.Builder
@@ -103,7 +103,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 		menu := &tele.ReplyMarkup{}
 		menu.Inline(menu.Row(menu.Data("⬅️ Назад", "adm_back", "")))
-		return c.Edit(sb.String(), menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, sb.String(), menu, tele.ModeMarkdown)
 
 	case "adm_manual_list":
 		_ = c.Respond()
@@ -126,7 +126,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		rows = append(rows, menu.Row(menu.Data("⬅️ Назад", "adm_back", "")))
 		menu.Inline(rows...)
 
-		return c.Edit("✍️ **Ручная отметка на сегодня**\nВыбери студента, чтобы изменить его статус:", menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, "✍️ **Ручная отметка на сегодня**\nВыбери студента, чтобы изменить его статус:", menu, tele.ModeMarkdown)
 
 	case "adm_man_pick":
 		_ = c.Respond()
@@ -136,7 +136,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			menu.Row(menu.Data("❌ Отсутствует", "adm_man_set", data+"|absent"), menu.Data("🤒 Больничный", "adm_man_set", data+"|ill")),
 			menu.Row(menu.Data("⬅️ К списку", "adm_manual_list", "")),
 		)
-		return c.Edit("Выбери статус для студента на сегодня:", menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, "Выбери статус для студента на сегодня:", menu, tele.ModeMarkdown)
 
 	case "adm_man_set":
 		parts := strings.Split(data, "|")
@@ -182,7 +182,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			),
 			menu.Row(menu.Data("⬅️ Назад в панель", "adm_back", "")),
 		)
-		return c.Edit("📈 **Управление баллами (Физика / История)**\nВыбери действие:", menu, tele.ModeMarkdown)
+		return h.sendOrEdit(c, "📈 **Управление баллами (Физика / История)**\nВыбери действие:", menu, tele.ModeMarkdown)
 
 	}
 
@@ -217,5 +217,5 @@ func (h *BotHandler) renderTrustedList(c tele.Context) error {
 	rows = append(rows, menu.Row(menu.Data("⬅️ Назад", "adm_back", "")))
 	menu.Inline(rows...)
 
-	return c.Edit("🟢 **Надёжные люди**\nНажми на фамилию, чтобы включить/выключить авто-присутствие:", menu, tele.ModeMarkdown)
+	return h.sendOrEdit(c, "🟢 **Надёжные люди**\nНажми на фамилию, чтобы включить/выключить авто-присутствие:", menu, tele.ModeMarkdown)
 }
