@@ -138,6 +138,9 @@ func (h *BotHandler) HandleStart(c tele.Context) error {
 	if student == nil {
 		return c.Send("⛔️ Доступ закрыт. Твоего Telegram ID нет в списке группы.\nЕсли ты сменил аккаунт — напиши старосте.")
 	}
+	// Убираем устаревшую нижнюю клавиатуру при входе через /start
+	rmMenu := &tele.ReplyMarkup{RemoveKeyboard: true}
+	_ = c.Send("🔄 Интерфейс обновлён до однооконного режима.", rmMenu)
 
 	return h.sendMainMenu(c, student)
 }
@@ -235,30 +238,56 @@ func (h *BotHandler) sendOrEdit(c tele.Context, text string, opts ...interface{}
 	return c.Send(text, opts...)
 }
 
-// sendMainMenu отправляет или обновляет главное меню
+// sendMainMenu отправляет или обновляет главное меню в одном окне (inline-кнопки)
 func (h *BotHandler) sendMainMenu(c tele.Context, s *models.Student) error {
-	replyMenu := &tele.ReplyMarkup{ResizeKeyboard: true}
-	btnAttend := replyMenu.Text("📅 Моя посещаемость")
-	btnQueues := replyMenu.Text("📋 Очереди")
-	btnRatings := replyMenu.Text("📊 Рейтинг ответов")
-	btnProfile := replyMenu.Text("👤 Мой профиль")
+	menu := &tele.ReplyMarkup{}
+	btnAttend := menu.Data("📅 Моя посещаемость", "nav_attend")
+	btnQueues := menu.Data("📋 Очереди", "nav_queues")
+	btnRatings := menu.Data("📊 Рейтинг ответов", "nav_ratings")
+	btnProfile := menu.Data("👤 Мой профиль", "nav_profile")
 
 	if s.Role == "admin" {
-		btnAdmin := replyMenu.Text("👑 Панель старосты")
-		replyMenu.Reply(
-			replyMenu.Row(btnAttend, btnQueues),
-			replyMenu.Row(btnRatings, btnProfile),
-			replyMenu.Row(btnAdmin),
+		btnAdmin := menu.Data("👑 Панель старосты", "nav_admin")
+		menu.Inline(
+			menu.Row(btnAttend, btnQueues),
+			menu.Row(btnRatings, btnProfile),
+			menu.Row(btnAdmin),
 		)
 	} else {
-		replyMenu.Reply(
-			replyMenu.Row(btnAttend, btnQueues),
-			replyMenu.Row(btnRatings, btnProfile),
+		menu.Inline(
+			menu.Row(btnAttend, btnQueues),
+			menu.Row(btnRatings, btnProfile),
 		)
 	}
 
-	text := fmt.Sprintf("👋 Привет, **%s**!\nВыбери нужное действие в меню ниже:", s.FullName)
-	return h.sendOrEdit(c, text, replyMenu, tele.ModeMarkdown)
+	text := fmt.Sprintf("👋 Привет, **%s**!\nВыбери нужное действие:", s.FullName)
+	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
+}
+
+// HandleNavCallback переключает разделы главного меню внутри одного сообщения
+func (h *BotHandler) HandleNavCallback(c tele.Context) error {
+	unique := strings.TrimSpace(c.Callback().Unique)
+	_ = c.Respond()
+
+	switch unique {
+	case "nav_main":
+		student, err := h.GetCachedStudent(c.Sender().ID)
+		if err != nil || student == nil {
+			return nil
+		}
+		return h.sendMainMenu(c, student)
+	case "nav_attend":
+		return h.HandleAttendanceMenu(c)
+	case "nav_queues":
+		return h.HandleQueuesMenu(c)
+	case "nav_ratings":
+		return h.HandleRatingsMenu(c)
+	case "nav_profile":
+		return h.HandleProfile(c)
+	case "nav_admin":
+		return h.HandleAdminMenu(c)
+	}
+	return nil
 }
 
 // HandleProfile открывает экран «👤 Мой профиль»
@@ -324,6 +353,7 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 		menu.Row(menu.Data(illLabel, "prof_toggle_ill")),
 		menu.Row(menu.Data(remindLabel, "prof_toggle_remind")),
 		menu.Row(menu.Data("🔄 Обновить профиль", "prof_refresh")),
+		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
 
 	text := fmt.Sprintf(

@@ -94,6 +94,12 @@ func main() {
 	b.Handle(&tele.InlineButton{Unique: "prof_toggle_ill"}, h.HandleProfileCallback)
 	b.Handle(&tele.InlineButton{Unique: "prof_toggle_remind"}, h.HandleProfileCallback)
 	b.Handle(&tele.InlineButton{Unique: "prof_refresh"}, h.HandleProfileCallback)
+	b.Handle(&tele.InlineButton{Unique: "nav_main"}, h.HandleNavCallback)
+	b.Handle(&tele.InlineButton{Unique: "nav_attend"}, h.HandleNavCallback)
+	b.Handle(&tele.InlineButton{Unique: "nav_queues"}, h.HandleNavCallback)
+	b.Handle(&tele.InlineButton{Unique: "nav_ratings"}, h.HandleNavCallback)
+	b.Handle(&tele.InlineButton{Unique: "nav_profile"}, h.HandleNavCallback)
+	b.Handle(&tele.InlineButton{Unique: "nav_admin"}, h.HandleNavCallback)
 	b.Handle(tele.OnText, h.HandleText)
 
 	// Единый маршрутизатор inline-кнопок (напрямую парсим сырой Data от Telegram)
@@ -119,6 +125,12 @@ func main() {
 		}
 		if strings.HasPrefix(unique, "rate_") {
 			return h.HandleRatingCallback(c)
+		}
+		if strings.HasPrefix(unique, "nav_") {
+			return h.HandleNavCallback(c)
+		}
+		if strings.HasPrefix(unique, "prof_") {
+			return h.HandleProfileCallback(c)
 		}
 		return h.HandleAttendanceCallback(c)
 	})

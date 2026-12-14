@@ -90,13 +90,13 @@ func (h *BotHandler) renderRatingCard(c tele.Context, viewer *models.Student, su
 		menu.Data(physLabel, "rate_tab", "physics"),
 		menu.Data(histLabel, "rate_tab", "history"),
 	))
+	rows = append(rows, menu.Row(
+		menu.Data("⬅️ В главное меню", "nav_main"),
+	))
 
 	menu.Inline(rows...)
 
-	if isEdit {
-		return h.sendOrEdit(c, sb.String(), menu, tele.ModeMarkdown)
-	}
-	return c.Send(sb.String(), menu, tele.ModeMarkdown)
+	return h.sendOrEdit(c, sb.String(), menu, tele.ModeMarkdown)
 }
 
 func (h *BotHandler) HandleRatingCallback(c tele.Context) error {

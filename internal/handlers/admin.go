@@ -34,6 +34,7 @@ func (h *BotHandler) renderAdminMenu(c tele.Context, isEdit bool) error {
 		menu.Row(btnSummary, btnManual),
 		menu.Row(btnNewQueue, btnManageQ),
 		menu.Row(btnRatings, btnTrusted),
+		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
 
 	text := "👑 **Панель старосты**\nВыбери инструмент управления группой:"

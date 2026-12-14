@@ -89,6 +89,7 @@ func (h *BotHandler) renderAttendanceCard(c tele.Context, date string, isEdit bo
 		menu.Row(btnPartial),
 		menu.Row(btnAbsent, btnIll),
 		menu.Row(btnOtherDate),
+		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
 
 	dateHeader := fmt.Sprintf("📅 **Посещаемость на %s**", date)

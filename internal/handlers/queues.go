@@ -66,6 +66,8 @@ func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student, i
 		rows = append(rows, menu.Row(menu.Data(label, "q_view", fmt.Sprintf("%d", q.ID))))
 	}
 
+	rows = append(rows, menu.Row(menu.Data("⬅️ В главное меню", "nav_main")))
+
 	menu.Inline(rows...)
 	text := "📋 **Очереди на сдачу**\nВыбери очередь для просмотра или управления:"
 	if len(queues) == 0 {
