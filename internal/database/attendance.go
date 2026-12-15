@@ -35,3 +35,9 @@ func GetAttendance(db *sql.DB, studentID int64, date string) (*models.Attendance
 	}
 	return &a, nil
 }
+
+// ClearIllAttendance удаляет отметку больничного на указанную дату при выздоровлении
+func ClearIllAttendance(db *sql.DB, studentID int64, date string) error {
+	_, err := db.Exec(`DELETE FROM attendance WHERE student_id = ? AND lesson_date = ? AND status = 'ill'`, studentID, date)
+	return err
+}

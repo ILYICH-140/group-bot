@@ -176,11 +176,8 @@ func main() {
 				}
 			}
 
-			// Сегодня (2026-12-15) отправляем в 09:00 МСК (окно 09:00–09:05), в остальные дни — в 08:00 МСК (08:00–08:05)
-			isTargetTime := (today == "2026-12-15" && now.Hour() == 9 && now.Minute() <= 5) ||
-				(today != "2026-12-15" && now.Hour() == 8 && now.Minute() <= 5)
-
-			if now.Weekday() != time.Sunday && isTargetTime && lastRemindDate != today {
+			// Утренняя рассылка в 08:00 МСК (окно 08:00–08:05) с Пн по Сб
+			if now.Weekday() != time.Sunday && now.Hour() == 8 && now.Minute() <= 5 && lastRemindDate != today {
 				lastRemindDate = today
 				if students, err := database.GetAllStudents(db); err == nil {
 					for _, s := range students {
@@ -198,16 +195,11 @@ func main() {
 							menu.Inline(
 								menu.Row(
 									menu.Data("❌ Сегодня пропускаю", "att_set", today+"|absent"),
-									menu.Data("🕒 Выбрать пары", "att_partial_menu", today),
+									menu.Data("🕒 Выбрать пары", "att_part_open", today+"|"),
 								),
 							)
 							msg := fmt.Sprintf(
-								"⭐ **Доброе утро! У тебя включён статус «Надёжный студент».**\n\n"+
-									"**Что это даёт:**\n"+
-									"• Тебе **не нужно** отмечаться каждый день — бот автоматически записывает тебя на все пары (%s).\n"+
-									"• Отмечаться нужно **только если ты пропускаешь** день, заболел или идёшь на конкретные пары.\n"+
-									"• В очередях у тебя не загорается предупреждение `[Нет на паре]`.\n\n"+
-									"Если сегодня планы изменились и ты пропускаешь — нажми кнопку ниже:",
+								"⭐ **Доброе утро (%s)!** Ты отмечен на все пары автоматически.\nЕсли сегодня планы изменились — выбери вариант ниже:",
 								now.Format("02.01"),
 							)
 							_, _ = b.Send(recipient, msg, menu, tele.ModeMarkdown)
@@ -218,10 +210,10 @@ func main() {
 									menu.Data("❌ Отсутствую", "att_set", today+"|absent"),
 								),
 								menu.Row(
-									menu.Data("🕒 Выбрать пары", "att_partial_menu", today),
+									menu.Data("🕒 Выбрать пары", "att_part_open", today+"|"),
 								),
 							)
-							msg := fmt.Sprintf("⏰ **Доброе утро!** Не забудь отметиться на пары сегодня (%s):", now.Format("02.01"))
+							msg := fmt.Sprintf("⏰ **Доброе утро!** Отметь посещаемость на сегодня (%s):", now.Format("02.01"))
 							_, _ = b.Send(recipient, msg, menu, tele.ModeMarkdown)
 						}
 					}
