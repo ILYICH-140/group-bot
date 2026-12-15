@@ -281,6 +281,103 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			menu.Row(menu.Data("⬅️ Назад в панель", "adm_back", "")),
 		)
 		return h.sendOrEdit(c, "📈 **Управление баллами (Физика / История)**\nВыбери действие:", menu, tele.ModeMarkdown)
+	case "adm_weekly_report":
+		_ = c.Respond()
+		now := time.Now()
+		// Находим понедельник текущей недели
+		offset := (int(now.Weekday()) + 6) % 7
+		monday := now.AddDate(0, 0, -offset)
+		saturday := monday.AddDate(0, 0, 5)
+
+		startStr := monday.Format("2006-01-02")
+		endStr := saturday.Format("2006-01-02")
+
+		students, _ := database.GetAllStudents(h.DB)
+		records, _ := database.GetAttendanceRange(h.DB, startStr, endStr)
+
+		// Индексируем отметки: studentID -> lessonDate -> status
+		attMap := make(map[int64]map[string]string)
+		for _, r := range records {
+			if attMap[r.StudentID] == nil {
+				attMap[r.StudentID] = make(map[string]string)
+			}
+			attMap[r.StudentID][r.LessonDate] = r.Status
+		}
+
+		studyDaysSetting, _ := database.GetSetting(h.DB, "study_days")
+		daysCount := 6
+		if studyDaysSetting == "5" {
+			daysCount = 5
+		}
+
+		// Считаем прошедшие учебные дни этой недели (не включая будущие дни)
+		var passedDates []string
+		for d := 0; d < daysCount; d++ {
+			dayDate := monday.AddDate(0, 0, d)
+			if dayDate.Format("2006-01-02") <= now.Format("2006-01-02") {
+				passedDates = append(passedDates, dayDate.Format("2006-01-02"))
+			}
+		}
+
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("📈 **Отчёт посещаемости за неделю**\n_(%s — %s, учтено дней: %d)_\n\n", monday.Format("02.01"), saturday.Format("02.01"), len(passedDates)))
+
+		for i, s := range students {
+			presentDays, absentDays, illDays := 0, 0, 0
+			for _, dStr := range passedDates {
+				st := ""
+				if attMap[s.ID] != nil {
+					st = attMap[s.ID][dStr]
+				}
+				switch st {
+				case "present", "partial":
+					presentDays++
+				case "absent":
+					absentDays++
+				case "ill":
+					illDays++
+				case "":
+					if s.IsIll {
+						illDays++
+					} else if s.IsTrusted {
+						presentDays++
+					} else {
+						absentDays++
+					}
+				}
+			}
+			sb.WriteString(fmt.Sprintf("%d. **%s** — ✅ %d | ❌ %d | 🤒 %d\n", i+1, s.FullName, presentDays, absentDays, illDays))
+		}
+
+		menu := &tele.ReplyMarkup{}
+		menu.Inline(menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")))
+		return h.sendOrEdit(c, sb.String(), menu, tele.ModeMarkdown)
+
+	case "adm_schedule_menu":
+		_ = c.Respond()
+		return h.renderScheduleMenu(c)
+
+	case "adm_toggle_days":
+		cur, _ := database.GetSetting(h.DB, "study_days")
+		if cur == "5" {
+			_ = database.SetSetting(h.DB, "study_days", "6")
+			_ = c.Respond(&tele.CallbackResponse{Text: "Включена 6-дневка (Пн–Сб)"})
+		} else {
+			_ = database.SetSetting(h.DB, "study_days", "5")
+			_ = c.Respond(&tele.CallbackResponse{Text: "Включена 5-дневка (Пн–Пт)"})
+		}
+		return h.renderScheduleMenu(c)
+
+	case "adm_toggle_vacation":
+		cur, _ := database.GetSetting(h.DB, "vacation_mode")
+		if cur == "1" {
+			_ = database.SetSetting(h.DB, "vacation_mode", "0")
+			_ = c.Respond(&tele.CallbackResponse{Text: "Обычный учебный режим включён!"})
+		} else {
+			_ = database.SetSetting(h.DB, "vacation_mode", "1")
+			_ = c.Respond(&tele.CallbackResponse{Text: "🏖 Режим каникул/сессии включён!"})
+		}
+		return h.renderScheduleMenu(c)
 
 	}
 
@@ -316,4 +413,34 @@ func (h *BotHandler) renderTrustedList(c tele.Context) error {
 	menu.Inline(rows...)
 
 	return h.sendOrEdit(c, "🟢 **Надёжные люди**\nНажми на фамилию, чтобы включить/выключить авто-присутствие:", menu, tele.ModeMarkdown)
+}
+
+func (h *BotHandler) renderScheduleMenu(c tele.Context) error {
+	studyDays, _ := database.GetSetting(h.DB, "study_days")
+	if studyDays == "" {
+		studyDays = "6"
+	}
+	vacation, _ := database.GetSetting(h.DB, "vacation_mode")
+
+	daysBtnText := "📅 Учебная неделя: 6 дней (Пн–Сб)"
+	if studyDays == "5" {
+		daysBtnText = "📅 Учебная неделя: 5 дней (Пн–Пт)"
+	}
+
+	vacBtnText := "🏖 Каникулы / Сессия: ВЫКЛ"
+	if vacation == "1" {
+		vacBtnText = "🏖 Каникулы / Сессия: ВКЛ (рассылка на паузе)"
+	}
+
+	menu := &tele.ReplyMarkup{}
+	menu.Inline(
+		menu.Row(menu.Data(daysBtnText, "adm_toggle_days", "")),
+		menu.Row(menu.Data(vacBtnText, "adm_toggle_vacation", "")),
+		menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")),
+	)
+
+	text := "🗓 **Режим учёбы и рассылки**\n\n" +
+		"• **5/6-дневка:** определяет, отправлять ли утренние напоминания в субботу.\n" +
+		"• **Каникулы / Сессия:** ставит на паузу все утренние уведомления для всей группы."
+	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }

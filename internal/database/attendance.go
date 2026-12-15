@@ -51,3 +51,23 @@ func ClearIllAttendance(db *sql.DB, studentID int64, date string) error {
 	_, err := db.Exec(`DELETE FROM attendance WHERE student_id = ? AND lesson_date = ? AND status = 'ill'`, studentID, date)
 	return err
 }
+
+// GetAttendanceRange возвращает все отметки за период [startDate, endDate] включительно
+func GetAttendanceRange(db *sql.DB, startDate, endDate string) ([]models.Attendance, error) {
+	query := `SELECT id, student_id, lesson_date, status, attended_pairs, marked_by, updated_at FROM attendance WHERE lesson_date >= ? AND lesson_date <= ?`
+	rows, err := db.Query(query, startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []models.Attendance
+	for rows.Next() {
+		var a models.Attendance
+		if err := rows.Scan(&a.ID, &a.StudentID, &a.LessonDate, &a.Status, &a.AttendedPairs, &a.MarkedBy, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, a)
+	}
+	return list, rows.Err()
+}

@@ -183,10 +183,24 @@ func main() {
 				}
 			}
 
-			// Утренняя рассылка в 08:00 МСК (окно 08:00–08:05) с Пн по Сб
+			// Утренняя рассылка в 08:00 МСК (окно 08:00–08:05)
 			if now.Weekday() != time.Sunday && now.Hour() == 8 && now.Minute() <= 5 && lastRemindDate != today {
 				lastRemindDate = today
+
+				vacation, _ := database.GetSetting(db, "vacation_mode")
+				studyDays, _ := database.GetSetting(db, "study_days")
+
+				if vacation == "1" {
+					log.Printf("[NOTIFY] %s: рассылка пропущена (включён режим Каникулы/Сессия)", today)
+					continue
+				}
+				if studyDays == "5" && now.Weekday() == time.Saturday {
+					log.Printf("[NOTIFY] %s: рассылка пропущена (суббота, установлена 5-дневка)", today)
+					continue
+				}
+
 				if students, err := database.GetAllStudents(db); err == nil {
+					sentCount, editedCount, errCount := 0, 0, 0
 					for _, s := range students {
 						if !s.RemindEnabled || s.IsIll {
 							continue
@@ -216,12 +230,19 @@ func main() {
 							if isSilentMode && s.LastMorningMsg != 0 {
 								oldMsg := &tele.Message{ID: s.LastMorningMsg, Chat: &tele.Chat{ID: s.TelegramID}}
 								if _, err := b.Edit(oldMsg, msg, menu, tele.ModeMarkdown); err == nil {
+									editedCount++
+									log.Printf("[NOTIFY] %s -> %s (id=%d): тихое обновление [OK]", today, s.FullName, s.TelegramID)
 									continue
 								}
 							}
 
 							if sent, err := b.Send(recipient, msg, menu, tele.ModeMarkdown); err == nil && sent != nil {
 								_ = database.UpdateLastMorningMsg(db, s.ID, sent.ID)
+								sentCount++
+								log.Printf("[NOTIFY] %s -> %s (id=%d): отправлено [OK]", today, s.FullName, s.TelegramID)
+							} else {
+								errCount++
+								log.Printf("[NOTIFY] %s -> %s (id=%d): ошибка доставки: %v", today, s.FullName, s.TelegramID, err)
 							}
 						} else {
 							menu.Inline(
@@ -234,11 +255,19 @@ func main() {
 								),
 							)
 							msg := fmt.Sprintf("⏰ **Доброе утро!** Отметь посещаемость на сегодня (%s):", now.Format("02.01"))
-							_, _ = b.Send(recipient, msg, menu, tele.ModeMarkdown)
+							if _, err := b.Send(recipient, msg, menu, tele.ModeMarkdown); err == nil {
+								sentCount++
+								log.Printf("[NOTIFY] %s -> %s (id=%d): отправлено [OK]", today, s.FullName, s.TelegramID)
+							} else {
+								errCount++
+								log.Printf("[NOTIFY] %s -> %s (id=%d): ошибка доставки: %v", today, s.FullName, s.TelegramID, err)
+							}
 						}
 					}
+					log.Printf("[NOTIFY SUMMARY] %s: отправлено=%d, тихо обновлено=%d, ошибок=%d", today, sentCount, editedCount, errCount)
 				}
 			}
+
 		}
 	}()
 
