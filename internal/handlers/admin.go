@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"group-bot/internal/database"
+	"group-bot/internal/models"
 
 	tele "gopkg.in/telebot.v3"
 )
@@ -99,10 +100,20 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 				}
 			}
 
+			selfBadge := ""
+			if att != nil && att.MarkedBy == "self" {
+				elapsed := formatElapsed(att.UpdatedAt)
+				if elapsed != "" {
+					selfBadge = fmt.Sprintf(" `✍️ %s`", elapsed)
+				} else {
+					selfBadge = " `✍️`"
+				}
+			}
+
 			if note != "" {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n", i+1, icon, s.FullName, note))
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s — %s\n", i+1, icon, s.FullName, selfBadge, note))
 			} else {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s**\n", i+1, icon, s.FullName))
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s\n", i+1, icon, s.FullName, selfBadge))
 			}
 
 		}
@@ -118,32 +129,88 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		menu := &tele.ReplyMarkup{}
 		var rows []tele.Row
 
-		// Выводим фамилии по 2 в ряд для компактности
+		getStatusIcon := func(s models.Student) string {
+			att, _ := database.GetAttendance(h.DB, s.ID, today)
+			if att == nil {
+				if s.IsTrusted {
+					return "✅ "
+				}
+				return "⏳ "
+			}
+			switch att.Status {
+			case "present":
+				return "✅ "
+			case "partial":
+				return "🌗 "
+			case "absent":
+				return "❌ "
+			case "ill":
+				return "🤒 "
+			}
+			return "⏳ "
+		}
+
 		for i := 0; i < len(students); i += 2 {
 			s1 := students[i]
-			btn1 := menu.Data(s1.FullName, "adm_man_pick", fmt.Sprintf("%d", s1.ID))
+			btn1 := menu.Data(getStatusIcon(s1)+s1.FullName, "adm_man_pick", fmt.Sprintf("%d", s1.ID))
 			if i+1 < len(students) {
 				s2 := students[i+1]
-				btn2 := menu.Data(s2.FullName, "adm_man_pick", fmt.Sprintf("%d", s2.ID))
+				btn2 := menu.Data(getStatusIcon(s2)+s2.FullName, "adm_man_pick", fmt.Sprintf("%d", s2.ID))
 				rows = append(rows, menu.Row(btn1, btn2))
 			} else {
 				rows = append(rows, menu.Row(btn1))
 			}
 		}
-		rows = append(rows, menu.Row(menu.Data("⬅️ Назад", "adm_back", "")))
+		rows = append(rows, menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")))
 		menu.Inline(rows...)
 
 		return h.sendOrEdit(c, "✍️ **Ручная отметка на сегодня**\nВыбери студента, чтобы изменить его статус:", menu, tele.ModeMarkdown)
 
 	case "adm_man_pick":
 		_ = c.Respond()
+		var targetID int64
+		fmt.Sscanf(data, "%d", &targetID)
+
+		targetName := "Студент"
+		trustBadge := ""
+		currentStatus := "⏳ Не отметился"
+
+		students, _ := database.GetAllStudents(h.DB)
+		for _, s := range students {
+			if s.ID == targetID {
+				targetName = s.FullName
+				if s.IsTrusted {
+					trustBadge = " ⭐"
+					currentStatus = "✅ Весь день (авто)"
+				}
+				break
+			}
+		}
+
+		if att, _ := database.GetAttendance(h.DB, targetID, today); att != nil {
+			switch att.Status {
+			case "present":
+				currentStatus = "✅ Весь день"
+			case "partial":
+				currentStatus = fmt.Sprintf("🌗 Частично (%s)", formatPairs(att.AttendedPairs))
+			case "absent":
+				currentStatus = "❌ Отсутствует"
+			case "ill":
+				currentStatus = "🤒 Больничный"
+			}
+		}
+
 		menu := &tele.ReplyMarkup{}
 		menu.Inline(
 			menu.Row(menu.Data("✅ Весь день", "adm_man_set", data+"|present")),
 			menu.Row(menu.Data("❌ Отсутствует", "adm_man_set", data+"|absent"), menu.Data("🤒 Больничный", "adm_man_set", data+"|ill")),
 			menu.Row(menu.Data("⬅️ К списку", "adm_manual_list", "")),
 		)
-		return h.sendOrEdit(c, "Выбери статус для студента на сегодня:", menu, tele.ModeMarkdown)
+		text := fmt.Sprintf(
+			"✍️ **Ручная отметка (%s)**\nСтудент: **%s**%s\nТекущий статус: **%s**\n\nВыбери новый статус:",
+			formatDisplayDate(today), targetName, trustBadge, currentStatus,
+		)
+		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 
 	case "adm_man_set":
 		parts := strings.Split(data, "|")
@@ -155,12 +222,35 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			if status == "present" {
 				pairs = "all"
 			}
-			_ = database.SetAttendance(h.DB, targetID, today, status, pairs)
+
+			prevAtt, _ := database.GetAttendance(h.DB, targetID, today)
+			_ = database.SetAttendance(h.DB, targetID, today, status, pairs, "admin")
 			h.RefreshQueuesForDate(c.Bot(), today)
+
+			if status == "absent" && prevAtt == nil {
+				students, _ := database.GetAllStudents(h.DB)
+				for _, st := range students {
+					if st.ID == targetID && st.IsTrusted {
+						action, strikes, err := database.RecordTrustedViolation(h.DB, targetID)
+						if err == nil {
+							h.ReloadStudentsCache()
+							recipient := &tele.User{ID: st.TelegramID}
+							switch action {
+							case "warn":
+								_, _ = c.Bot().Send(recipient, "⚠️ **Напоминание по статусу «Надёжный»:**\nСегодня ты отсутствовал на парах и не отметил пропуск заранее. На первый раз это просто предупреждение без страйка — в следующий раз при пропуске начнутся страйки (максимум 3).", tele.ModeMarkdown)
+							case "strike":
+								_, _ = c.Bot().Send(recipient, fmt.Sprintf("⚠️ **Страйк (%d/3) по статусу «Надёжный»:**\nЗафиксирован пропуск без предварительной отметки. При получении 3 страйков статус «Надёжный» отключится автоматически. (Сброс через 14 дней без нарушений).", strikes), tele.ModeMarkdown)
+							case "revoked":
+								_, _ = c.Bot().Send(recipient, "🚫 **Статус «Надёжный студент» снят (3/3 страйков).**\nТеперь тебе снова нужно отмечаться на пары самостоятельно в боте.", tele.ModeMarkdown)
+							}
+						}
+						break
+					}
+				}
+			}
 		}
 
 		_ = c.Respond(&tele.CallbackResponse{Text: "Статус обновлён!"})
-		// Возвращаемся в список студентов
 		c.Callback().Unique = "adm_manual_list"
 		return h.HandleAdminCallback(c)
 
@@ -172,6 +262,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		var targetID int64
 		fmt.Sscanf(data, "%d", &targetID)
 		_ = database.ToggleTrusted(h.DB, targetID)
+		h.ReloadStudentsCache()
 		_ = c.Respond(&tele.CallbackResponse{Text: "Статус доверия изменён!"})
 		return h.renderTrustedList(c)
 
@@ -190,6 +281,103 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			menu.Row(menu.Data("⬅️ Назад в панель", "adm_back", "")),
 		)
 		return h.sendOrEdit(c, "📈 **Управление баллами (Физика / История)**\nВыбери действие:", menu, tele.ModeMarkdown)
+	case "adm_weekly_report":
+		_ = c.Respond()
+		now := time.Now()
+		// Находим понедельник текущей недели
+		offset := (int(now.Weekday()) + 6) % 7
+		monday := now.AddDate(0, 0, -offset)
+		saturday := monday.AddDate(0, 0, 5)
+
+		startStr := monday.Format("2006-01-02")
+		endStr := saturday.Format("2006-01-02")
+
+		students, _ := database.GetAllStudents(h.DB)
+		records, _ := database.GetAttendanceRange(h.DB, startStr, endStr)
+
+		// Индексируем отметки: studentID -> lessonDate -> status
+		attMap := make(map[int64]map[string]string)
+		for _, r := range records {
+			if attMap[r.StudentID] == nil {
+				attMap[r.StudentID] = make(map[string]string)
+			}
+			attMap[r.StudentID][r.LessonDate] = r.Status
+		}
+
+		studyDaysSetting, _ := database.GetSetting(h.DB, "study_days")
+		daysCount := 6
+		if studyDaysSetting == "5" {
+			daysCount = 5
+		}
+
+		// Считаем прошедшие учебные дни этой недели (не включая будущие дни)
+		var passedDates []string
+		for d := 0; d < daysCount; d++ {
+			dayDate := monday.AddDate(0, 0, d)
+			if dayDate.Format("2006-01-02") <= now.Format("2006-01-02") {
+				passedDates = append(passedDates, dayDate.Format("2006-01-02"))
+			}
+		}
+
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("📈 **Отчёт посещаемости за неделю**\n_(%s — %s, учтено дней: %d)_\n\n", monday.Format("02.01"), saturday.Format("02.01"), len(passedDates)))
+
+		for i, s := range students {
+			presentDays, absentDays, illDays := 0, 0, 0
+			for _, dStr := range passedDates {
+				st := ""
+				if attMap[s.ID] != nil {
+					st = attMap[s.ID][dStr]
+				}
+				switch st {
+				case "present", "partial":
+					presentDays++
+				case "absent":
+					absentDays++
+				case "ill":
+					illDays++
+				case "":
+					if s.IsIll {
+						illDays++
+					} else if s.IsTrusted {
+						presentDays++
+					} else {
+						absentDays++
+					}
+				}
+			}
+			sb.WriteString(fmt.Sprintf("%d. **%s** — ✅ %d | ❌ %d | 🤒 %d\n", i+1, s.FullName, presentDays, absentDays, illDays))
+		}
+
+		menu := &tele.ReplyMarkup{}
+		menu.Inline(menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")))
+		return h.sendOrEdit(c, sb.String(), menu, tele.ModeMarkdown)
+
+	case "adm_schedule_menu":
+		_ = c.Respond()
+		return h.renderScheduleMenu(c)
+
+	case "adm_toggle_days":
+		cur, _ := database.GetSetting(h.DB, "study_days")
+		if cur == "5" {
+			_ = database.SetSetting(h.DB, "study_days", "6")
+			_ = c.Respond(&tele.CallbackResponse{Text: "Включена 6-дневка (Пн–Сб)"})
+		} else {
+			_ = database.SetSetting(h.DB, "study_days", "5")
+			_ = c.Respond(&tele.CallbackResponse{Text: "Включена 5-дневка (Пн–Пт)"})
+		}
+		return h.renderScheduleMenu(c)
+
+	case "adm_toggle_vacation":
+		cur, _ := database.GetSetting(h.DB, "vacation_mode")
+		if cur == "1" {
+			_ = database.SetSetting(h.DB, "vacation_mode", "0")
+			_ = c.Respond(&tele.CallbackResponse{Text: "Обычный учебный режим включён!"})
+		} else {
+			_ = database.SetSetting(h.DB, "vacation_mode", "1")
+			_ = c.Respond(&tele.CallbackResponse{Text: "🏖 Режим каникул/сессии включён!"})
+		}
+		return h.renderScheduleMenu(c)
 
 	}
 
@@ -225,4 +413,34 @@ func (h *BotHandler) renderTrustedList(c tele.Context) error {
 	menu.Inline(rows...)
 
 	return h.sendOrEdit(c, "🟢 **Надёжные люди**\nНажми на фамилию, чтобы включить/выключить авто-присутствие:", menu, tele.ModeMarkdown)
+}
+
+func (h *BotHandler) renderScheduleMenu(c tele.Context) error {
+	studyDays, _ := database.GetSetting(h.DB, "study_days")
+	if studyDays == "" {
+		studyDays = "6"
+	}
+	vacation, _ := database.GetSetting(h.DB, "vacation_mode")
+
+	daysBtnText := "📅 Учебная неделя: 6 дней (Пн–Сб)"
+	if studyDays == "5" {
+		daysBtnText = "📅 Учебная неделя: 5 дней (Пн–Пт)"
+	}
+
+	vacBtnText := "🏖 Каникулы / Сессия: ВЫКЛ"
+	if vacation == "1" {
+		vacBtnText = "🏖 Каникулы / Сессия: ВКЛ (рассылка на паузе)"
+	}
+
+	menu := &tele.ReplyMarkup{}
+	menu.Inline(
+		menu.Row(menu.Data(daysBtnText, "adm_toggle_days", "")),
+		menu.Row(menu.Data(vacBtnText, "adm_toggle_vacation", "")),
+		menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")),
+	)
+
+	text := "🗓 **Режим учёбы и рассылки**\n\n" +
+		"• **5/6-дневка:** определяет, отправлять ли утренние напоминания в субботу.\n" +
+		"• **Каникулы / Сессия:** ставит на паузу все утренние уведомления для всей группы."
+	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }

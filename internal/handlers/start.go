@@ -308,7 +308,13 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 
 	trustText := "👤 **Обычный режим**\n_Отмечайся на пары каждый учебный день или заранее на неделю вперёд._"
 	if student.IsTrusted {
-		trustText = "⭐ **Надёжный студент**\n_Если не отметишься с утра, бот автоматически засчитает присутствие на всех парах. Отмечайся только при пропусках._"
+		statusNote := ""
+		if student.Strikes > 0 {
+			statusNote = fmt.Sprintf("\n⚠️ _Активные страйки: %d/3 (сброс через 14 дней без пропусков)_", student.Strikes)
+		} else if student.WarnedOnce {
+			statusNote = "\n⚠️ _Первое предупреждение уже использовано (0/3 страйков)_"
+		}
+		trustText = "⭐ **Надёжный студент**\n_Если не отметишься с утра, бот автоматически засчитает присутствие на всех парах. Отмечайся только при пропусках._" + statusNote
 	}
 
 	today := time.Now().Format("2006-01-02")
@@ -390,7 +396,7 @@ func (h *BotHandler) HandleProfileCallback(c tele.Context) error {
 			today := time.Now().Format("2006-01-02")
 			updated, _ := h.GetCachedStudent(c.Sender().ID)
 			if updated != nil && updated.IsIll {
-				_ = database.SetAttendance(h.DB, student.ID, today, "ill", "")
+				_ = database.SetAttendance(h.DB, student.ID, today, "ill", "", "auto")
 				_ = c.Respond(&tele.CallbackResponse{Text: "Режим больничного включён"})
 			} else {
 				_ = database.ClearIllAttendance(h.DB, student.ID, today)
