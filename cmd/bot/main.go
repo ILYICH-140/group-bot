@@ -132,32 +132,39 @@ func main() {
 		if strings.HasPrefix(unique, "prof_") {
 			return h.HandleProfileCallback(c)
 		}
+
 		return h.HandleAttendanceCallback(c)
 	})
 
-	// Фоновый воркер для автоматического открытия очередей по таймеру
+	// Фоновый воркер для автоматического открытия очередей и утренних уведомлений по МСК
 	go func() {
+		msk, err := time.LoadLocation("Europe/Moscow")
+		if err != nil {
+			msk = time.FixedZone("MSK", 3*3600)
+		}
+
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		lastRemindDate := ""
 		lastIllDate := ""
 
 		for range ticker.C {
-			nowStr := time.Now().Format("2006-01-02 15:04")
+			now := time.Now().In(msk)
+			nowStr := now.Format("2006-01-02 15:04")
+
 			readyQueues, err := database.GetQueuesReadyToOpen(db, nowStr)
-			if err != nil {
-				continue
+			if err == nil {
+				for _, q := range readyQueues {
+					_ = database.MarkQueueOpened(db, q.ID)
+					q.IsOpen = true
+					q.OpenAt = ""
+					_ = h.RefreshTopicQueueMessage(b, &q)
+				}
 			}
-			for _, q := range readyQueues {
-				_ = database.MarkQueueOpened(db, q.ID)
-				q.IsOpen = true
-				q.OpenAt = ""
-				_ = h.RefreshTopicQueueMessage(b, &q)
-			}
-			now := time.Now()
+
 			today := now.Format("2006-01-02")
 
-			// Автопродление больничного раз в день (после 00:05)
+			// Автопродление больничного раз в день (после 00:05 МСК)
 			if lastIllDate != today && now.Hour() == 0 && now.Minute() >= 5 {
 				lastIllDate = today
 				if students, err := database.GetAllStudents(db); err == nil {
@@ -169,8 +176,11 @@ func main() {
 				}
 			}
 
-			// Мягкий утренний чек-ин в 08:00 (Пн–Сб)
-			if now.Weekday() != time.Sunday && now.Hour() == 8 && now.Minute() == 0 && lastRemindDate != today {
+			// Сегодня (2026-12-15) отправляем в 09:00 МСК (окно 09:00–09:05), в остальные дни — в 08:00 МСК (08:00–08:05)
+			isTargetTime := (today == "2026-12-15" && now.Hour() == 9 && now.Minute() <= 5) ||
+				(today != "2026-12-15" && now.Hour() == 8 && now.Minute() <= 5)
+
+			if now.Weekday() != time.Sunday && isTargetTime && lastRemindDate != today {
 				lastRemindDate = today
 				if students, err := database.GetAllStudents(db); err == nil {
 					for _, s := range students {
@@ -191,7 +201,15 @@ func main() {
 									menu.Data("🕒 Выбрать пары", "att_partial_menu", today),
 								),
 							)
-							msg := fmt.Sprintf("⭐ **Доброе утро!** По статусу «Надёжный» ты автоматически записан на все пары сегодня (%s).\n\nЕсли планы изменились и ты пропускаешь — нажми кнопку ниже:", now.Format("02.01"))
+							msg := fmt.Sprintf(
+								"⭐ **Доброе утро! У тебя включён статус «Надёжный студент».**\n\n"+
+									"**Что это даёт:**\n"+
+									"• Тебе **не нужно** отмечаться каждый день — бот автоматически записывает тебя на все пары (%s).\n"+
+									"• Отмечаться нужно **только если ты пропускаешь** день, заболел или идёшь на конкретные пары.\n"+
+									"• В очередях у тебя не загорается предупреждение `[Нет на паре]`.\n\n"+
+									"Если сегодня планы изменились и ты пропускаешь — нажми кнопку ниже:",
+								now.Format("02.01"),
+							)
 							_, _ = b.Send(recipient, msg, menu, tele.ModeMarkdown)
 						} else {
 							menu.Inline(
