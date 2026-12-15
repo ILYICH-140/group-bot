@@ -21,19 +21,33 @@ var pairTimes = map[string]string{
 	"6": "18:00–19:30",
 }
 
-// formatPairs превращает строку "1,3" в читаемый список "09:00–10:30, 12:40–14:10"
+// formatPairs превращает строку "1,3" в единый диапазон времени от начала первой до конца последней пары ("09:00–14:10")
 func formatPairs(pairsStr string) string {
 	if pairsStr == "" {
 		return "не выбрано"
 	}
 	parts := strings.Split(pairsStr, ",")
-	var labels []string
+	var valid []string
 	for _, p := range parts {
-		if t, ok := pairTimes[p]; ok {
-			labels = append(labels, t)
+		p = strings.TrimSpace(p)
+		if _, ok := pairTimes[p]; ok {
+			valid = append(valid, p)
 		}
 	}
-	return strings.Join(labels, ", ")
+	if len(valid) == 0 {
+		return "не выбрано"
+	}
+	sort.Strings(valid)
+
+	firstRange := pairTimes[valid[0]]
+	lastRange := pairTimes[valid[len(valid)-1]]
+
+	startParts := strings.Split(firstRange, "–")
+	endParts := strings.Split(lastRange, "–")
+	if len(startParts) == 2 && len(endParts) == 2 {
+		return startParts[0] + "–" + endParts[1]
+	}
+	return firstRange
 }
 
 // formatDisplayDate превращает "2026-12-13" в формат "13.12.2026"

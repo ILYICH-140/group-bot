@@ -78,13 +78,13 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 			if s.IsTrusted && att == nil {
 				icon = "✅"
-				note = "весь день (надёжный)"
+				note = ""
 				presentCount++
 			} else if att != nil {
 				switch att.Status {
 				case "present":
 					icon = "✅"
-					note = "весь день"
+					note = ""
 					presentCount++
 				case "partial":
 					icon = "🌗"
@@ -98,7 +98,13 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 					note = "больничный"
 				}
 			}
-			sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n", i+1, icon, s.FullName, note))
+
+			if note != "" {
+				sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n", i+1, icon, s.FullName, note))
+			} else {
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**\n", i+1, icon, s.FullName))
+			}
+
 		}
 		sb.WriteString(fmt.Sprintf("\nИтого на парах: **%d из %d**", presentCount, len(students)))
 

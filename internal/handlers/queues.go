@@ -62,10 +62,13 @@ func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student, i
 		} else if !q.IsOpen {
 			statusIcon = "🔒"
 		}
-		label := fmt.Sprintf("%s #%d %s (%s)", statusIcon, q.ID, q.Title, formatDisplayDate(q.LessonDate))
+		label := fmt.Sprintf("%s %s (%s)", statusIcon, q.Title, formatDisplayDate(q.LessonDate))
 		rows = append(rows, menu.Row(menu.Data(label, "q_view", fmt.Sprintf("%d", q.ID))))
 	}
 
+	if student.Role == "admin" {
+		rows = append(rows, menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")))
+	}
 	rows = append(rows, menu.Row(menu.Data("⬅️ В главное меню", "nav_main")))
 
 	menu.Inline(rows...)
@@ -354,7 +357,7 @@ func (h *BotHandler) BuildQueueHTMLText(q *models.Queue) string {
 	participants, _ := database.GetQueueParticipants(h.DB, q)
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("<b>#%d %s</b>\n", q.ID, q.Title))
+	sb.WriteString(fmt.Sprintf("<b>%s</b>\n", q.Title))
 	sb.WriteString(fmt.Sprintf("📅 Дата: %s (%s)\n", formatDisplayDate(q.LessonDate), pairTimes[fmt.Sprintf("%d", q.PairNumber)]))
 
 	if !q.IsOpen && q.OpenAt != "" {

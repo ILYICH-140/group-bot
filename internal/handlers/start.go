@@ -75,6 +75,7 @@ func (h *BotHandler) ReloadStudentsCache() {
 	}
 }
 
+// В GetCachedStudent заменяем рекурсивный вызов на обращение к БД:
 func (h *BotHandler) GetCachedStudent(tgID int64) (*models.Student, error) {
 	h.mu.RLock()
 	st, ok := h.studentsCache[tgID]
@@ -82,8 +83,7 @@ func (h *BotHandler) GetCachedStudent(tgID int64) (*models.Student, error) {
 	if ok {
 		return st, nil
 	}
-	// Fallback в БД (например, если зашёл гость при ALLOW_GUESTS=true)
-	st, err := h.GetCachedStudent(tgID)
+	st, err := database.GetStudentByTelegramID(h.DB, tgID)
 	if err == nil && st != nil {
 		h.mu.Lock()
 		h.studentsCache[tgID] = st
@@ -218,20 +218,25 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 			ParseMode:   tele.ModeHTML,
 		})
 		if err != nil {
-			return c.Send(fmt.Sprintf("Очередь создана (#%d), но не удалось отправить в топик: %v", qID, err))
+			return c.Send(fmt.Sprintf("Очередь «%s» создана, но не удалось отправить в топик: %v", title, err))
 		}
 
 		_ = database.UpdateQueueMessageID(h.DB, qID, sentMsg.ID)
-		return c.Send(fmt.Sprintf("✅ Очередь **#%d %s** успешно опубликована в топике!", qID, title), tele.ModeMarkdown)
+		return c.Send(fmt.Sprintf("✅ Очередь **%s** успешно опубликована в топике!", title), tele.ModeMarkdown)
 	}
 
 	return nil
 }
 
 // sendOrEdit редактирует сообщение при клике по inline-кнопке или отправляет новое при вводе текста
+// В sendOrEdit игнорируем "message is not modified", чтобы не слать дубли при двойных кликах:
 func (h *BotHandler) sendOrEdit(c tele.Context, text string, opts ...interface{}) error {
 	if c.Callback() != nil {
-		if err := c.Edit(text, opts...); err == nil {
+		err := c.Edit(text, opts...)
+		if err == nil {
+			return nil
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
 			return nil
 		}
 	}
@@ -382,15 +387,18 @@ func (h *BotHandler) HandleProfileCallback(c tele.Context) error {
 	case "prof_toggle_ill":
 		if err := database.ToggleIll(h.DB, student.ID); err == nil {
 			h.ReloadStudentsCache()
+			today := time.Now().Format("2006-01-02")
 			updated, _ := h.GetCachedStudent(c.Sender().ID)
 			if updated != nil && updated.IsIll {
-				today := time.Now().Format("2006-01-02")
 				_ = database.SetAttendance(h.DB, student.ID, today, "ill", "")
 				_ = c.Respond(&tele.CallbackResponse{Text: "Режим больничного включён"})
 			} else {
+				_ = database.ClearIllAttendance(h.DB, student.ID, today)
 				_ = c.Respond(&tele.CallbackResponse{Text: "С выздоровлением! Режим отключён"})
 			}
+			h.RefreshQueuesForDate(c.Bot(), today)
 		}
+
 	case "prof_toggle_remind":
 		if err := database.ToggleRemind(h.DB, student.ID); err == nil {
 			h.ReloadStudentsCache()
