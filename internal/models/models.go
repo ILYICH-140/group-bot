@@ -1,15 +1,19 @@
 package models
 
 type Student struct {
-	ID             int64
-	TelegramID     int64
-	FullName       string
-	Role           string
-	IsTrusted      bool
-	IsIll          bool // Длительный больничный (автопроставление отсутствия и отключение напоминаний)
-	RemindEnabled  bool // Утренняя напоминалка в 08:00 (Пн–Сб)
-	PhysicsAnswers int  // Ответы по физике (текущая тема)
-	HistoryAnswers int  // Ответы по истории (текущая тема)
+	ID              int64
+	TelegramID      int64
+	FullName        string
+	Role            string
+	IsTrusted       bool
+	IsIll           bool   // Длительный больничный (автопроставление отсутствия и отключение напоминаний)
+	RemindEnabled   bool   // Утренняя напоминалка в 08:00 (Пн–Сб)
+	PhysicsAnswers  int    // Ответы по физике (текущая тема)
+	HistoryAnswers  int    // Ответы по истории (текущая тема)
+	WarnedOnce      bool   // Было ли первое устное предупреждение без страйка
+	Strikes         int    // Текущее количество страйков (0..3)
+	LastViolationAt string // RFC3339 дата последнего пропуска без отметки
+	LastMorningMsg  int    // ID последнего утреннего сообщения (для тихого редактирования)
 }
 
 type Queue struct {

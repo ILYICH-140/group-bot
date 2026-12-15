@@ -32,6 +32,11 @@ func main() {
 	if err := database.SeedStudents(db, cfg.Students, cfg.AdminID, cfg.DeputyID); err != nil {
 		log.Fatalf("Ошибка загрузки списка группы: %v", err)
 	}
+	if val, _ := database.GetSetting(db, "trusted_silent_after"); val == "" {
+		silentDate := time.Now().AddDate(0, 0, 7).Format("2006-01-02")
+		_ = database.SetSetting(db, "trusted_silent_after", silentDate)
+	}
+
 	log.Println("База данных SQLite и список группы успешно подключены!")
 
 	// Настраиваем HTTP-клиент с поддержкой прокси из .env
@@ -164,9 +169,11 @@ func main() {
 
 			today := now.Format("2006-01-02")
 
-			// Автопродление больничного раз в день (после 00:05 МСК)
+			// Автопродление больничного и сброс истёкших страйков (раз в день после 00:05 МСК)
 			if lastIllDate != today && now.Hour() == 0 && now.Minute() >= 5 {
 				lastIllDate = today
+				_ = database.ResetExpiredStrikes(db)
+				h.ReloadStudentsCache()
 				if students, err := database.GetAllStudents(db); err == nil {
 					for _, s := range students {
 						if s.IsIll {
@@ -202,7 +209,20 @@ func main() {
 								"⭐ **Доброе утро (%s)!** Ты отмечен на все пары автоматически.\nЕсли сегодня планы изменились — выбери вариант ниже:",
 								now.Format("02.01"),
 							)
-							_, _ = b.Send(recipient, msg, menu, tele.ModeMarkdown)
+
+							silentAfter, _ := database.GetSetting(db, "trusted_silent_after")
+							isSilentMode := silentAfter != "" && today >= silentAfter
+
+							if isSilentMode && s.LastMorningMsg != 0 {
+								oldMsg := &tele.Message{ID: s.LastMorningMsg, Chat: &tele.Chat{ID: s.TelegramID}}
+								if _, err := b.Edit(oldMsg, msg, menu, tele.ModeMarkdown); err == nil {
+									continue
+								}
+							}
+
+							if sent, err := b.Send(recipient, msg, menu, tele.ModeMarkdown); err == nil && sent != nil {
+								_ = database.UpdateLastMorningMsg(db, s.ID, sent.ID)
+							}
 						} else {
 							menu.Inline(
 								menu.Row(

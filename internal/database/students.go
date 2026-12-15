@@ -3,17 +3,18 @@ package database
 import (
 	"database/sql"
 	"errors"
+	"time"
 
 	"group-bot/internal/config"
 	"group-bot/internal/models"
 )
 
 func GetStudentByTelegramID(db *sql.DB, tgID int64) (*models.Student, error) {
-	query := `SELECT id, telegram_id, full_name, role, is_trusted, is_ill, remind_enabled, physics_answers, history_answers FROM students WHERE telegram_id = ?`
+	query := `SELECT id, telegram_id, full_name, role, is_trusted, is_ill, remind_enabled, physics_answers, history_answers, warned_once, strikes, last_violation_at, last_morning_msg FROM students WHERE telegram_id = ?`
 	row := db.QueryRow(query, tgID)
 
 	var s models.Student
-	err := row.Scan(&s.ID, &s.TelegramID, &s.FullName, &s.Role, &s.IsTrusted, &s.IsIll, &s.RemindEnabled, &s.PhysicsAnswers, &s.HistoryAnswers)
+	err := row.Scan(&s.ID, &s.TelegramID, &s.FullName, &s.Role, &s.IsTrusted, &s.IsIll, &s.RemindEnabled, &s.PhysicsAnswers, &s.HistoryAnswers, &s.WarnedOnce, &s.Strikes, &s.LastViolationAt, &s.LastMorningMsg)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -48,7 +49,7 @@ func SeedStudents(db *sql.DB, students []config.SeedStudent, adminID int64, depu
 }
 
 func GetAllStudents(db *sql.DB) ([]models.Student, error) {
-	query := `SELECT id, telegram_id, full_name, role, is_trusted, is_ill, remind_enabled, physics_answers, history_answers FROM students ORDER BY full_name ASC`
+	query := `SELECT id, telegram_id, full_name, role, is_trusted, is_ill, remind_enabled, physics_answers, history_answers, warned_once, strikes, last_violation_at, last_morning_msg FROM students ORDER BY full_name ASC`
 	rows, err := db.Query(query)
 	if err != nil {
 		return nil, err
@@ -58,7 +59,7 @@ func GetAllStudents(db *sql.DB) ([]models.Student, error) {
 	var list []models.Student
 	for rows.Next() {
 		var s models.Student
-		if err := rows.Scan(&s.ID, &s.TelegramID, &s.FullName, &s.Role, &s.IsTrusted, &s.IsIll, &s.RemindEnabled, &s.PhysicsAnswers, &s.HistoryAnswers); err != nil {
+		if err := rows.Scan(&s.ID, &s.TelegramID, &s.FullName, &s.Role, &s.IsTrusted, &s.IsIll, &s.RemindEnabled, &s.PhysicsAnswers, &s.HistoryAnswers, &s.WarnedOnce, &s.Strikes, &s.LastViolationAt, &s.LastMorningMsg); err != nil {
 			return nil, err
 		}
 		list = append(list, s)
@@ -67,7 +68,7 @@ func GetAllStudents(db *sql.DB) ([]models.Student, error) {
 }
 
 func ToggleTrusted(db *sql.DB, studentID int64) error {
-	_, err := db.Exec(`UPDATE students SET is_trusted = NOT is_trusted WHERE id = ?`, studentID)
+	_, err := db.Exec(`UPDATE students SET is_trusted = NOT is_trusted, strikes = 0, last_violation_at = '' WHERE id = ?`, studentID)
 	return err
 }
 
@@ -108,5 +109,51 @@ func ToggleIll(db *sql.DB, studentID int64) error {
 // ToggleRemind включает или выключает утреннюю напоминалку в 08:00
 func ToggleRemind(db *sql.DB, studentID int64) error {
 	_, err := db.Exec(`UPDATE students SET remind_enabled = NOT remind_enabled WHERE id = ?`, studentID)
+	return err
+}
+
+// RecordTrustedViolation фиксирует пропуск без отметки: 1-й раз в жизни — предупреждение, далее 1..3 страйка и снятие статуса
+func RecordTrustedViolation(db *sql.DB, studentID int64) (action string, strikes int, err error) {
+	var warnedOnce bool
+	var curStrikes int
+	err = db.QueryRow(`SELECT warned_once, strikes FROM students WHERE id = ?`, studentID).Scan(&warnedOnce, &curStrikes)
+	if err != nil {
+		return "", 0, err
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	// 1-е нарушение в жизни: устное предупреждение без страйка
+	if !warnedOnce {
+		_, err = db.Exec(`UPDATE students SET warned_once = 1, last_violation_at = ? WHERE id = ?`, nowStr, studentID)
+		return "warn", 0, err
+	}
+
+	// Последующие нарушения: +1 страйк
+	newStrikes := curStrikes + 1
+	if newStrikes >= 3 {
+		// 3-й страйк: снимаем статус "Надёжный" и обнуляем только страйки (warned_once остаётся 1 навсегда)
+		_, err = db.Exec(`UPDATE students SET is_trusted = 0, strikes = 0, last_violation_at = '' WHERE id = ?`, studentID)
+		return "revoked", 3, err
+	}
+
+	_, err = db.Exec(`UPDATE students SET strikes = ?, last_violation_at = ? WHERE id = ?`, newStrikes, nowStr, studentID)
+	return "strike", newStrikes, err
+}
+
+// ResetExpiredStrikes обнуляет страйки, если прошло >= 14 дней с последнего нарушения (пожизненное предупреждение сохраняется)
+func ResetExpiredStrikes(db *sql.DB) error {
+	cutoff := time.Now().UTC().AddDate(0, 0, -14).Format(time.RFC3339)
+	_, err := db.Exec(`
+		UPDATE students
+		SET strikes = 0, last_violation_at = ''
+		WHERE strikes > 0 AND last_violation_at != '' AND last_violation_at <= ?
+	`, cutoff)
+	return err
+}
+
+// UpdateLastMorningMsg сохраняет ID последнего утреннего сообщения для тихого редактирования
+func UpdateLastMorningMsg(db *sql.DB, studentID int64, msgID int) error {
+	_, err := db.Exec(`UPDATE students SET last_morning_msg = ? WHERE id = ?`, msgID, studentID)
 	return err
 }

@@ -93,6 +93,10 @@ func createTables(db *sql.DB) error {
 	_, _ = db.Exec(`ALTER TABLE attendance ADD COLUMN marked_by TEXT NOT NULL DEFAULT 'self'`)
 	_, _ = db.Exec(`ALTER TABLE attendance ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`)
 	_, _ = db.Exec(`ALTER TABLE queue_entries ADD COLUMN joined_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`ALTER TABLE students ADD COLUMN warned_once BOOLEAN NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE students ADD COLUMN strikes INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE students ADD COLUMN last_violation_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`ALTER TABLE students ADD COLUMN last_morning_msg INTEGER NOT NULL DEFAULT 0`)
 
 	return nil
 }
