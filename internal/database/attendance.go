@@ -3,30 +3,34 @@ package database
 import (
 	"database/sql"
 	"errors"
+	"time"
 
 	"group-bot/internal/models"
 )
 
 // SetAttendance сохраняет или обновляет отметку посещаемости студента на конкретную дату
-func SetAttendance(db *sql.DB, studentID int64, date string, status string, pairs string) error {
+func SetAttendance(db *sql.DB, studentID int64, date string, status string, pairs string, markedBy string) error {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	query := `
-	INSERT INTO attendance (student_id, lesson_date, status, attended_pairs)
-	VALUES (?, ?, ?, ?)
+	INSERT INTO attendance (student_id, lesson_date, status, attended_pairs, marked_by, updated_at)
+	VALUES (?, ?, ?, ?, ?, ?)
 	ON CONFLICT(student_id, lesson_date) DO UPDATE SET
 		status = excluded.status,
-		attended_pairs = excluded.attended_pairs;
+		attended_pairs = excluded.attended_pairs,
+		marked_by = excluded.marked_by,
+		updated_at = excluded.updated_at;
 	`
-	_, err := db.Exec(query, studentID, date, status, pairs)
+	_, err := db.Exec(query, studentID, date, status, pairs, markedBy, nowStr)
 	return err
 }
 
 // GetAttendance возвращает отметку студента на конкретную дату (или nil, если ещё не отмечался)
 func GetAttendance(db *sql.DB, studentID int64, date string) (*models.Attendance, error) {
-	query := `SELECT id, student_id, lesson_date, status, attended_pairs FROM attendance WHERE student_id = ? AND lesson_date = ?`
+	query := `SELECT id, student_id, lesson_date, status, attended_pairs, marked_by, updated_at FROM attendance WHERE student_id = ? AND lesson_date = ?`
 	row := db.QueryRow(query, studentID, date)
 
 	var a models.Attendance
-	err := row.Scan(&a.ID, &a.StudentID, &a.LessonDate, &a.Status, &a.AttendedPairs)
+	err := row.Scan(&a.ID, &a.StudentID, &a.LessonDate, &a.Status, &a.AttendedPairs, &a.MarkedBy, &a.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -34,6 +38,12 @@ func GetAttendance(db *sql.DB, studentID int64, date string) (*models.Attendance
 		return nil, err
 	}
 	return &a, nil
+}
+
+// DeleteAttendance полностью удаляет отметку студента на указанную дату (для кнопки «Сбросить отметку»)
+func DeleteAttendance(db *sql.DB, studentID int64, date string) error {
+	_, err := db.Exec(`DELETE FROM attendance WHERE student_id = ? AND lesson_date = ?`, studentID, date)
+	return err
 }
 
 // ClearIllAttendance удаляет отметку больничного на указанную дату при выздоровлении

@@ -170,7 +170,7 @@ func main() {
 				if students, err := database.GetAllStudents(db); err == nil {
 					for _, s := range students {
 						if s.IsIll {
-							_ = database.SetAttendance(db, s.ID, today, "ill", "")
+							_ = database.SetAttendance(db, s.ID, today, "ill", "", "auto")
 						}
 					}
 				}

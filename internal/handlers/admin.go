@@ -99,10 +99,20 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 				}
 			}
 
+			selfBadge := ""
+			if att != nil && att.MarkedBy == "self" {
+				elapsed := formatElapsed(att.UpdatedAt)
+				if elapsed != "" {
+					selfBadge = fmt.Sprintf(" `✍️ %s`", elapsed)
+				} else {
+					selfBadge = " `✍️`"
+				}
+			}
+
 			if note != "" {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n", i+1, icon, s.FullName, note))
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s — %s\n", i+1, icon, s.FullName, selfBadge, note))
 			} else {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s**\n", i+1, icon, s.FullName))
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s\n", i+1, icon, s.FullName, selfBadge))
 			}
 
 		}
@@ -155,7 +165,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			if status == "present" {
 				pairs = "all"
 			}
-			_ = database.SetAttendance(h.DB, targetID, today, status, pairs)
+			_ = database.SetAttendance(h.DB, targetID, today, status, pairs, "admin")
 			h.RefreshQueuesForDate(c.Bot(), today)
 		}
 

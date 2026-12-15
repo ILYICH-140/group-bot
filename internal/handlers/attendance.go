@@ -59,6 +59,33 @@ func formatDisplayDate(dbDate string) string {
 	return t.Format("02.01.2006")
 }
 
+// formatElapsed форматирует прошедшее время с RFC3339 таймстампа ("15m", "1h 20m", "2d")
+func formatElapsed(isoTime string) string {
+	if isoTime == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, isoTime)
+	if err != nil {
+		return ""
+	}
+	d := time.Since(t)
+	if d < time.Minute {
+		return "0m"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		h := int(d.Hours())
+		m := int(d.Minutes()) % 60
+		if m == 0 {
+			return fmt.Sprintf("%dh", h)
+		}
+		return fmt.Sprintf("%dh %dm", h, m)
+	}
+	return fmt.Sprintf("%dd", int(d.Hours())/24)
+}
+
 // HandleAttendanceMenu открывается при нажатии на кнопку "📅 Моя посещаемость"
 func (h *BotHandler) HandleAttendanceMenu(c tele.Context) error {
 	today := time.Now().Format("2006-01-02")
@@ -98,13 +125,20 @@ func (h *BotHandler) renderAttendanceCard(c tele.Context, date string, isEdit bo
 	btnIll := menu.Data("🤒 Больничный", "att_set", date+"|ill")
 	btnOtherDate := menu.Data("🗓 Отметиться на другой день", "att_pick_day", "")
 
-	menu.Inline(
+	var rows []tele.Row
+	rows = append(rows,
 		menu.Row(btnPresent),
 		menu.Row(btnPartial),
 		menu.Row(btnAbsent, btnIll),
+	)
+	if att != nil && !student.IsIll {
+		rows = append(rows, menu.Row(menu.Data("🔄 Сбросить отметку", "att_reset", date)))
+	}
+	rows = append(rows,
 		menu.Row(btnOtherDate),
 		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
+	menu.Inline(rows...)
 
 	dateHeader := fmt.Sprintf("📅 **Посещаемость на %s**", date)
 	if date == time.Now().Format("2006-01-02") {
@@ -144,7 +178,7 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 		if status == "present" {
 			pairs = "all"
 		}
-		if err := database.SetAttendance(h.DB, student.ID, date, status, pairs); err != nil {
+		if err := database.SetAttendance(h.DB, student.ID, date, status, pairs, "self"); err != nil {
 			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сохранения"})
 		}
 		h.RefreshQueuesForDate(c.Bot(), date)
@@ -241,12 +275,20 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 		if pairs == "" {
 			return c.Respond(&tele.CallbackResponse{Text: "Выбери хотя бы один интервал!", ShowAlert: true})
 		}
-		if err := database.SetAttendance(h.DB, student.ID, date, "partial", pairs); err != nil {
+		if err := database.SetAttendance(h.DB, student.ID, date, "partial", pairs, "self"); err != nil {
 			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сохранения"})
 		}
 		h.RefreshQueuesForDate(c.Bot(), date)
 		_ = c.Respond(&tele.CallbackResponse{Text: "Время сохранено!"})
 		return h.renderAttendanceCard(c, date, true)
+
+	case "att_reset":
+		if err := database.DeleteAttendance(h.DB, student.ID, data); err != nil {
+			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сброса отметки"})
+		}
+		h.RefreshQueuesForDate(c.Bot(), data)
+		_ = c.Respond(&tele.CallbackResponse{Text: "🔄 Отметка сброшена!"})
+		return h.renderAttendanceCard(c, data, true)
 
 	}
 

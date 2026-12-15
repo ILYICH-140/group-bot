@@ -384,8 +384,13 @@ func (h *BotHandler) BuildQueueHTMLText(q *models.Queue) string {
 			if !p.IsPresent {
 				warn = " ⚠️ <i>[Нет на паре]</i>"
 			}
-			sb.WriteString(fmt.Sprintf("%d. <a href=\"tg://user?id=%d\">%s</a>%s\n", p.Position, p.TelegramID, p.FullName, warn))
+			timeTag := ""
+			if elapsed := formatElapsed(p.JoinedAt); elapsed != "" {
+				timeTag = fmt.Sprintf(" <code>%s</code>", elapsed)
+			}
+			sb.WriteString(fmt.Sprintf("%d. <a href=\"tg://user?id=%d\">%s</a>%s%s\n", p.Position, p.TelegramID, p.FullName, timeTag, warn))
 		}
+
 	}
 
 	return sb.String()

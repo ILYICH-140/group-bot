@@ -90,7 +90,9 @@ func createTables(db *sql.DB) error {
 
 	_, _ = db.Exec(`ALTER TABLE students ADD COLUMN is_ill BOOLEAN NOT NULL DEFAULT 0`)
 	_, _ = db.Exec(`ALTER TABLE students ADD COLUMN remind_enabled BOOLEAN NOT NULL DEFAULT 1`)
+	_, _ = db.Exec(`ALTER TABLE attendance ADD COLUMN marked_by TEXT NOT NULL DEFAULT 'self'`)
+	_, _ = db.Exec(`ALTER TABLE attendance ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`ALTER TABLE queue_entries ADD COLUMN joined_at TEXT NOT NULL DEFAULT ''`)
 
 	return nil
-
 }

@@ -390,7 +390,7 @@ func (h *BotHandler) HandleProfileCallback(c tele.Context) error {
 			today := time.Now().Format("2006-01-02")
 			updated, _ := h.GetCachedStudent(c.Sender().ID)
 			if updated != nil && updated.IsIll {
-				_ = database.SetAttendance(h.DB, student.ID, today, "ill", "")
+				_ = database.SetAttendance(h.DB, student.ID, today, "ill", "", "auto")
 				_ = c.Respond(&tele.CallbackResponse{Text: "Режим больничного включён"})
 			} else {
 				_ = database.ClearIllAttendance(h.DB, student.ID, today)

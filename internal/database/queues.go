@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"group-bot/internal/models"
 )
@@ -120,7 +121,8 @@ func JoinQueue(db *sql.DB, queueID, studentID int64) error {
 	}
 	nextPos := int(maxPos.Int64) + 1
 
-	if _, err := tx.Exec(`INSERT INTO queue_entries (queue_id, student_id, position) VALUES (?, ?, ?)`, queueID, studentID, nextPos); err != nil {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	if _, err := tx.Exec(`INSERT INTO queue_entries (queue_id, student_id, position, joined_at) VALUES (?, ?, ?, ?)`, queueID, studentID, nextPos, nowStr); err != nil {
 		return err
 	}
 
@@ -161,11 +163,12 @@ type QueueParticipant struct {
 	FullName   string
 	Position   int
 	IsPresent  bool
+	JoinedAt   string
 }
 
 func GetQueueParticipants(db *sql.DB, q *models.Queue) ([]QueueParticipant, error) {
 	query := `
-	SELECT qe.id, s.id, s.telegram_id, s.full_name, qe.position, s.is_trusted, s.is_ill
+	SELECT qe.id, s.id, s.telegram_id, s.full_name, qe.position, qe.joined_at, s.is_trusted, s.is_ill
 	FROM queue_entries qe
 	JOIN students s ON s.id = qe.student_id
 	WHERE qe.queue_id = ?
@@ -182,7 +185,7 @@ func GetQueueParticipants(db *sql.DB, q *models.Queue) ([]QueueParticipant, erro
 		var p QueueParticipant
 		var isTrusted bool
 		var isIll bool
-		if err := rows.Scan(&p.EntryID, &p.StudentID, &p.TelegramID, &p.FullName, &p.Position, &isTrusted, &isIll); err != nil {
+		if err := rows.Scan(&p.EntryID, &p.StudentID, &p.TelegramID, &p.FullName, &p.Position, &p.JoinedAt, &isTrusted, &isIll); err != nil {
 			return nil, err
 		}
 

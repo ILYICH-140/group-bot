@@ -30,7 +30,8 @@ type QueueEntry struct {
 	StudentID  int64
 	Position   int
 	PartnerID  *int64
-	IsAnswered bool // Сдал / ответил (для статистики в Excel)
+	IsAnswered bool   // Сдал / ответил (для статистики в Excel)
+	JoinedAt   string // RFC3339 таймстамп записи в очередь
 }
 
 type Attendance struct {
@@ -39,4 +40,6 @@ type Attendance struct {
 	LessonDate    string // YYYY-MM-DD
 	Status        string // "present", "partial", "absent", "ill"
 	AttendedPairs string // "all", "" или "1,2,4"
+	MarkedBy      string // "self", "admin", "auto"
+	UpdatedAt     string // RFC3339 таймстамп отметки
 }
