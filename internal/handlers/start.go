@@ -140,7 +140,7 @@ func (h *BotHandler) HandleStart(c tele.Context) error {
 	}
 	// Убираем устаревшую нижнюю клавиатуру при входе через /start
 	rmMenu := &tele.ReplyMarkup{RemoveKeyboard: true}
-	_ = c.Send("🔄 Интерфейс обновлён до однооконного режима.", rmMenu)
+	_ = c.Send("🧹 Убираю старую клавиатуру…", rmMenu)
 
 	return h.sendMainMenu(c, student)
 }
@@ -156,11 +156,16 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 	// Если ждали ручной ввод времени открытия очереди (ЧЧ:ММ)
 	if strings.HasPrefix(state, "wait_queue_time:") {
 		timeText := strings.TrimSpace(c.Text())
-		if _, err := time.Parse("15:04", timeText); err != nil {
+		entered, err := time.Parse("15:04", timeText)
+		if err != nil {
 			return c.Send("Неверный формат времени! Введи в формате `ЧЧ:ММ` (например: `20:30`):", tele.ModeMarkdown)
 		}
+		nowM := nowMSK()
+		if entered.Hour()*60+entered.Minute() <= nowM.Hour()*60+nowM.Minute() {
+			return c.Send("⏰ Это время уже прошло! Сейчас " + nowM.Format("15:04") + " по МСК. Введи время позже:")
+		}
 		meta := strings.TrimPrefix(state, "wait_queue_time:")
-		todayStr := time.Now().Format("2006-01-02")
+		todayStr := todayMSK()
 		h.setState(tgID, fmt.Sprintf("wait_queue_title:%s|%s %s", meta, todayStr, timeText))
 		return c.Send("✍️ **Создание очереди (Шаг 4/4)**\nОтправь в чат **название предмета/очереди** (например: `АиСД защита праки`):", tele.ModeMarkdown)
 	}
@@ -222,7 +227,7 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 		}
 
 		_ = database.UpdateQueueMessageID(h.DB, qID, sentMsg.ID)
-		return c.Send(fmt.Sprintf("✅ Очередь **%s** успешно опубликована в топике!", title), tele.ModeMarkdown)
+		return c.Send(fmt.Sprintf("✅ Очередь **%s** успешно опубликована в топике!", escapeMD(title)), tele.ModeMarkdown)
 	}
 
 	return nil
@@ -265,7 +270,7 @@ func (h *BotHandler) sendMainMenu(c tele.Context, s *models.Student) error {
 		)
 	}
 
-	text := fmt.Sprintf("👋 Привет, **%s**!\nВыбери нужное действие:", s.FullName)
+	text := fmt.Sprintf("👋 Привет, **%s**!\nВыбери нужное действие:", escapeMD(s.FullName))
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
@@ -317,7 +322,7 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 		trustText = "⭐ **Надёжный студент**\n_Если не отметишься с утра, бот автоматически засчитает присутствие на всех парах. Отмечайся только при пропусках._" + statusNote
 	}
 
-	today := time.Now().Format("2006-01-02")
+	today := todayMSK()
 	todayStatus := "⚠️ Не отмечен на сегодня"
 	if student.IsIll {
 		todayStatus = "🤒 **На больничном** (автопродление каждый день)"
@@ -344,7 +349,7 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 	if len(queues) > 0 {
 		var lines []string
 		for _, q := range queues {
-			lines = append(lines, fmt.Sprintf("• **%s** (%d пара) — место **#%d** из %d", q.Title, q.PairNumber, q.Position, q.TotalCount))
+			lines = append(lines, fmt.Sprintf("• **%s** (%d пара) — место **#%d** из %d", escapeMD(q.Title), q.PairNumber, q.Position, q.TotalCount))
 		}
 		queuesText = strings.Join(lines, "\n")
 	}
@@ -369,9 +374,9 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 
 	text := fmt.Sprintf(
 		"👤 **Профиль: %s**\n\n%s\n\n📅 **Сегодня (%s):** %s\n📊 **Ответы:** ⚛️ Физика: **%d** | 📜 История: **%d**\n\n📋 **Мои активные очереди:**\n%s",
-		student.FullName,
+		escapeMD(student.FullName),
 		trustText,
-		time.Now().Format("02.01"),
+		nowMSK().Format("02.01"),
 		todayStatus,
 		student.PhysicsAnswers,
 		student.HistoryAnswers,
@@ -393,7 +398,7 @@ func (h *BotHandler) HandleProfileCallback(c tele.Context) error {
 	case "prof_toggle_ill":
 		if err := database.ToggleIll(h.DB, student.ID); err == nil {
 			h.ReloadStudentsCache()
-			today := time.Now().Format("2006-01-02")
+			today := todayMSK()
 			updated, _ := h.GetCachedStudent(c.Sender().ID)
 			if updated != nil && updated.IsIll {
 				_ = database.SetAttendance(h.DB, student.ID, today, "ill", "", "auto")

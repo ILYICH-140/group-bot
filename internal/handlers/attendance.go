@@ -89,12 +89,12 @@ func formatElapsed(isoTime string) string {
 
 // HandleAttendanceMenu открывается при нажатии на кнопку "📅 Моя посещаемость"
 func (h *BotHandler) HandleAttendanceMenu(c tele.Context) error {
-	today := time.Now().Format("2006-01-02")
-	return h.renderAttendanceCard(c, today, false)
+	today := todayMSK()
+	return h.renderAttendanceCard(c, today)
 }
 
 // renderAttendanceCard строит текст и inline-клавиатуру строго на сегодняшний день
-func (h *BotHandler) renderAttendanceCard(c tele.Context, date string, isEdit bool) error {
+func (h *BotHandler) renderAttendanceCard(c tele.Context, date string) error {
 	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil {
 		return c.Send("Сначала зарегистрируйся через /start")
@@ -142,15 +142,12 @@ func (h *BotHandler) renderAttendanceCard(c tele.Context, date string, isEdit bo
 	menu.Inline(rows...)
 
 	dateHeader := fmt.Sprintf("📅 **Посещаемость на %s**", date)
-	if date == time.Now().Format("2006-01-02") {
+	if date == todayMSK() {
 		dateHeader = fmt.Sprintf("📅 **Посещаемость на сегодня (%s)**", date)
 	}
 
-	text := fmt.Sprintf("%s\nСтудент: **%s**\nТекущий статус: **%s**\n\nВыбери свой статус на этот день:", dateHeader, student.FullName, statusText)
+	text := fmt.Sprintf("%s\nСтудент: **%s**\nТекущий статус: **%s**\n\nВыбери свой статус на этот день:", dateHeader, escapeMD(student.FullName), statusText)
 
-	if isEdit {
-		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
-	}
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
@@ -167,7 +164,7 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 	switch unique {
 	case "att_back":
 		_ = c.Respond()
-		return h.renderAttendanceCard(c, data, true)
+		return h.renderAttendanceCard(c, data)
 
 	case "att_set":
 		parts := strings.Split(data, "|")
@@ -182,11 +179,11 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 		if err := database.SetAttendance(h.DB, student.ID, date, status, pairs, "self"); err != nil {
 			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сохранения"})
 		}
-		log.Printf("[ATTENDANCE] %s -> %s (%s)", student.FullName, status, date) // <-- ДОБАВИТЬ
+		log.Printf("[ATTENDANCE] %s -> %s (%s)", student.FullName, status, date)
 
 		h.RefreshQueuesForDate(c.Bot(), date)
 		_ = c.Respond(&tele.CallbackResponse{Text: "Статус сохранён!"})
-		return h.renderAttendanceCard(c, date, true)
+		return h.renderAttendanceCard(c, date)
 
 	case "att_part_open", "att_part_toggle":
 		parts := strings.Split(data, "|")
@@ -254,12 +251,12 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 
 	case "att_pick_day":
 		_ = c.Respond()
-		now := time.Now()
+		now := nowMSK()
 		menu := &tele.ReplyMarkup{}
 		var rows []tele.Row
 		for i := 0; i < 7; i++ {
 			d := now.AddDate(0, 0, i)
-			label := d.Format("02.01.2006 (Mon)")
+			label := formatWeekday(d)
 			if i == 0 {
 				label = "Сегодня — " + d.Format("02.01")
 			}
@@ -281,21 +278,21 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 		if err := database.SetAttendance(h.DB, student.ID, date, "partial", pairs, "self"); err != nil {
 			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сохранения"})
 		}
-		log.Printf("[ATTENDANCE] %s -> partial [%s] (%s)", student.FullName, pairs, date) // <-- ДОБАВИТЬ
+		log.Printf("[ATTENDANCE] %s -> partial [%s] (%s)", student.FullName, pairs, date)
 
 		h.RefreshQueuesForDate(c.Bot(), date)
 		_ = c.Respond(&tele.CallbackResponse{Text: "Время сохранено!"})
-		return h.renderAttendanceCard(c, date, true)
+		return h.renderAttendanceCard(c, date)
 
 	case "att_reset":
 		if err := database.DeleteAttendance(h.DB, student.ID, data); err != nil {
 			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сброса отметки"})
 		}
-		log.Printf("[ATTENDANCE] %s -> сбросил отметку (%s)", student.FullName, data) // <-- ДОБАВИТЬ
+		log.Printf("[ATTENDANCE] %s -> сбросил отметку (%s)", student.FullName, data)
 
 		h.RefreshQueuesForDate(c.Bot(), data)
 		_ = c.Respond(&tele.CallbackResponse{Text: "🔄 Отметка сброшена!"})
-		return h.renderAttendanceCard(c, data, true)
+		return h.renderAttendanceCard(c, data)
 
 	}
 

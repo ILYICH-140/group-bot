@@ -3,7 +3,6 @@ package handlers
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"group-bot/internal/database"
 	"group-bot/internal/models"
@@ -18,10 +17,10 @@ func (h *BotHandler) HandleAdminMenu(c tele.Context) error {
 		return nil // Игнорируем, если нажал не админ
 	}
 
-	return h.renderAdminMenu(c, false)
+	return h.renderAdminMenu(c)
 }
 
-func (h *BotHandler) renderAdminMenu(c tele.Context, isEdit bool) error {
+func (h *BotHandler) renderAdminMenu(c tele.Context) error {
 	menu := &tele.ReplyMarkup{}
 
 	btnSummary := menu.Data("📊 Сводка на сегодня", "adm_summary", "")
@@ -31,19 +30,17 @@ func (h *BotHandler) renderAdminMenu(c tele.Context, isEdit bool) error {
 	btnRatings := menu.Data("📈 Баллы (Физ/Ист)", "adm_rate_pick", "")
 	btnTrusted := menu.Data("🟢 Надёжные люди", "adm_trust_list", "")
 	btnSchedule := menu.Data("🗓 График учёбы / Каникулы", "adm_schedule_menu", "")
+	btnWeekly := menu.Data("📉 Отчёт за неделю", "adm_weekly_report", "")
 
 	menu.Inline(
 		menu.Row(btnSummary, btnManual),
 		menu.Row(btnNewQueue, btnManageQ),
 		menu.Row(btnRatings, btnTrusted),
-		menu.Row(btnSchedule),
+		menu.Row(btnSchedule, btnWeekly),
 		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
 
 	text := "👑 **Панель старосты**\nВыбери инструмент управления группой:"
-	if isEdit {
-		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
-	}
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
@@ -56,12 +53,12 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 	unique := strings.TrimSpace(c.Callback().Unique)
 	data := strings.TrimSpace(c.Callback().Data)
-	today := time.Now().Format("2006-01-02")
+	today := todayMSK()
 
 	switch unique {
 	case "adm_back":
 		_ = c.Respond()
-		return h.renderAdminMenu(c, true)
+		return h.renderAdminMenu(c)
 
 	case "adm_toggle_day":
 		cur, _ := database.GetSetting(h.DB, "study_weekdays")
@@ -140,9 +137,9 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			}
 
 			if note != "" {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s — %s\n", i+1, icon, s.FullName, selfBadge, note))
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s — %s\n", i+1, icon, escapeMD(s.FullName), selfBadge, note))
 			} else {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s\n", i+1, icon, s.FullName, selfBadge))
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s\n", i+1, icon, escapeMD(s.FullName), selfBadge))
 			}
 
 		}
@@ -237,7 +234,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		)
 		text := fmt.Sprintf(
 			"✍️ **Ручная отметка (%s)**\nСтудент: **%s**%s\nТекущий статус: **%s**\n\nВыбери новый статус:",
-			formatDisplayDate(today), targetName, trustBadge, currentStatus,
+			formatDisplayDate(today), escapeMD(targetName), trustBadge, currentStatus,
 		)
 		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 
@@ -312,7 +309,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		return h.sendOrEdit(c, "📈 **Управление баллами (Физика / История)**\nВыбери действие:", menu, tele.ModeMarkdown)
 	case "adm_weekly_report":
 		_ = c.Respond()
-		now := time.Now()
+		now := nowMSK()
 		// Находим понедельник текущей недели
 		offset := (int(now.Weekday()) + 6) % 7
 		monday := now.AddDate(0, 0, -offset)
@@ -333,18 +330,27 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			attMap[r.StudentID][r.LessonDate] = r.Status
 		}
 
-		studyDaysSetting, _ := database.GetSetting(h.DB, "study_days")
-		daysCount := 6
-		if studyDaysSetting == "5" {
-			daysCount = 5
+		// Считаем прошедшие учебные дни этой недели по графику группы (study_weekdays)
+		studyWeekdays, _ := database.GetSetting(h.DB, "study_weekdays")
+		if studyWeekdays == "" {
+			studyWeekdays = "1,2,3,4,5,6"
+		}
+		active := make(map[string]bool)
+		for _, d := range strings.Split(studyWeekdays, ",") {
+			if d != "" {
+				active[d] = true
+			}
 		}
 
-		// Считаем прошедшие учебные дни этой недели (не включая будущие дни)
 		var passedDates []string
-		for d := 0; d < daysCount; d++ {
+		for d := 0; d < 7; d++ {
 			dayDate := monday.AddDate(0, 0, d)
-			if dayDate.Format("2006-01-02") <= now.Format("2006-01-02") {
-				passedDates = append(passedDates, dayDate.Format("2006-01-02"))
+			dayStr := dayDate.Format("2006-01-02")
+			if dayStr > today {
+				break
+			}
+			if active[fmt.Sprintf("%d", int(dayDate.Weekday()))] {
+				passedDates = append(passedDates, dayStr)
 			}
 		}
 
@@ -375,7 +381,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 					}
 				}
 			}
-			sb.WriteString(fmt.Sprintf("%d. **%s** — ✅ %d | ❌ %d | 🤒 %d\n", i+1, s.FullName, presentDays, absentDays, illDays))
+			sb.WriteString(fmt.Sprintf("%d. **%s** — ✅ %d | ❌ %d | 🤒 %d\n", i+1, escapeMD(s.FullName), presentDays, absentDays, illDays))
 		}
 
 		menu := &tele.ReplyMarkup{}
@@ -384,17 +390,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 	case "adm_schedule_menu":
 		_ = c.Respond()
-		return h.renderScheduleMenu(c)
-
-	case "adm_toggle_days":
-		cur, _ := database.GetSetting(h.DB, "study_days")
-		if cur == "5" {
-			_ = database.SetSetting(h.DB, "study_days", "6")
-			_ = c.Respond(&tele.CallbackResponse{Text: "Включена 6-дневка (Пн–Сб)"})
-		} else {
-			_ = database.SetSetting(h.DB, "study_days", "5")
-			_ = c.Respond(&tele.CallbackResponse{Text: "Включена 5-дневка (Пн–Пт)"})
-		}
 		return h.renderScheduleMenu(c)
 
 	case "adm_toggle_vacation":

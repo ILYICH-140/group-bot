@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"html"
 	"log"
 	"strconv"
 	"strings"
@@ -43,10 +44,10 @@ func (h *BotHandler) HandleQueuesMenu(c tele.Context) error {
 	if err != nil || student == nil {
 		return nil
 	}
-	return h.renderQueuesList(c, student, false)
+	return h.renderQueuesList(c, student)
 }
 
-func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student, isEdit bool) error {
+func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student) error {
 	queues, err := database.GetRecentQueues(h.DB)
 	if err != nil {
 		return c.Send("Ошибка загрузки очередей.")
@@ -77,9 +78,6 @@ func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student, i
 		text = "📋 **Очереди на сдачу**\nПока не создано ни одной очереди."
 	}
 
-	if isEdit {
-		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
-	}
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
@@ -121,7 +119,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 	switch unique {
 	case "q_list":
 		_ = c.Respond()
-		return h.renderQueuesList(c, student, true)
+		return h.renderQueuesList(c, student)
 
 	case "q_join":
 		qID, _ := strconv.ParseInt(data, 10, 64)
@@ -179,7 +177,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 			return c.Respond()
 		}
 		_ = c.Respond()
-		now := time.Now()
+		now := nowMSK()
 		menu := &tele.ReplyMarkup{}
 		var rows []tele.Row
 		for i := 0; i < 6; i++ {
@@ -213,7 +211,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 			return c.Respond()
 		}
 		_ = c.Respond()
-		todayStr := time.Now().Format("2006-01-02")
+		todayStr := todayMSK()
 		menu := &tele.ReplyMarkup{}
 		menu.Inline(
 			menu.Row(menu.Data("🚀 Открыть сразу", "q_new_open", data+"|now")),
@@ -261,6 +259,9 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		qID, _ := strconv.ParseInt(data, 10, 64)
 		_ = database.ToggleQueueOpen(h.DB, qID)
 		q, _ := database.GetQueueByID(h.DB, qID)
+		if q == nil {
+			return c.Respond(&tele.CallbackResponse{Text: "Очередь уже удалена", ShowAlert: true})
+		}
 		_ = c.Respond(&tele.CallbackResponse{Text: "Статус изменён!"})
 		_ = h.RefreshTopicQueueMessage(c.Bot(), q)
 		return h.renderQueueManageCard(c, student, q)
@@ -268,6 +269,9 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 	case "q_refresh":
 		qID, _ := strconv.ParseInt(data, 10, 64)
 		q, _ := database.GetQueueByID(h.DB, qID)
+		if q == nil {
+			return c.Respond(&tele.CallbackResponse{Text: "Очередь уже удалена", ShowAlert: true})
+		}
 		_ = c.Respond(&tele.CallbackResponse{Text: "🔄 Обновлено!"})
 		_ = h.RefreshTopicQueueMessage(c.Bot(), q)
 		return h.renderQueueManageCard(c, student, q)
@@ -286,7 +290,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 		_ = database.DeleteQueue(h.DB, qID)
 		_ = c.Respond(&tele.CallbackResponse{Text: "🗑 Очередь удалена!"})
-		return h.renderQueuesList(c, student, true)
+		return h.renderQueuesList(c, student)
 
 	case "q_members":
 		if student.Role != "admin" {
@@ -295,6 +299,9 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		_ = c.Respond()
 		qID, _ := strconv.ParseInt(data, 10, 64)
 		q, _ := database.GetQueueByID(h.DB, qID)
+		if q == nil {
+			return c.Respond(&tele.CallbackResponse{Text: "Очередь уже удалена", ShowAlert: true})
+		}
 		participants, _ := database.GetQueueParticipants(h.DB, q)
 
 		menu := &tele.ReplyMarkup{}
@@ -319,6 +326,9 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 			entryID, _ := strconv.ParseInt(parts[1], 10, 64)
 			_ = database.RemoveEntryByID(h.DB, qID, entryID)
 			q, _ := database.GetQueueByID(h.DB, qID)
+			if q == nil {
+				return c.Respond(&tele.CallbackResponse{Text: "Очередь уже удалена", ShowAlert: true})
+			}
 			_ = h.RefreshTopicQueueMessage(c.Bot(), q)
 			_ = c.Respond(&tele.CallbackResponse{Text: "Удалён!"})
 			c.Callback().Data = parts[0]
@@ -357,7 +367,7 @@ func (h *BotHandler) BuildQueueHTMLText(q *models.Queue) string {
 	participants, _ := database.GetQueueParticipants(h.DB, q)
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("<b>%s</b>\n", q.Title))
+	sb.WriteString(fmt.Sprintf("<b>%s</b>\n", html.EscapeString(q.Title)))
 	sb.WriteString(fmt.Sprintf("📅 Дата: %s (%s)\n", formatDisplayDate(q.LessonDate), pairTimes[fmt.Sprintf("%d", q.PairNumber)]))
 
 	if !q.IsOpen && q.OpenAt != "" {
@@ -388,7 +398,7 @@ func (h *BotHandler) BuildQueueHTMLText(q *models.Queue) string {
 			if elapsed := formatElapsed(p.JoinedAt); elapsed != "" {
 				timeTag = fmt.Sprintf(" <code>%s</code>", elapsed)
 			}
-			sb.WriteString(fmt.Sprintf("%d. <a href=\"tg://user?id=%d\">%s</a>%s%s\n", p.Position, p.TelegramID, p.FullName, timeTag, warn))
+			sb.WriteString(fmt.Sprintf("%d. <a href=\"tg://user?id=%d\">%s</a>%s%s\n", p.Position, p.TelegramID, html.EscapeString(p.FullName), timeTag, warn))
 		}
 
 	}
