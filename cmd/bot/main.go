@@ -120,7 +120,11 @@ func main() {
 		c.Callback().Unique = unique
 		c.Callback().Data = payload
 
-		log.Printf("[CALLBACK] user=%d unique=%q data=%q", c.Sender().ID, unique, payload)
+		who := fmt.Sprintf("id=%d", c.Sender().ID)
+		if st, _ := h.GetCachedStudent(c.Sender().ID); st != nil {
+			who = st.FullName
+		}
+		log.Printf("[CALLBACK] %s | btn=%q data=%q", who, unique, payload)
 
 		if strings.HasPrefix(unique, "adm_") {
 			return h.HandleAdminCallback(c)
@@ -184,18 +188,29 @@ func main() {
 			}
 
 			// Утренняя рассылка в 08:00 МСК (окно 08:00–08:05)
-			if now.Weekday() != time.Sunday && now.Hour() == 8 && now.Minute() <= 5 && lastRemindDate != today {
+			if now.Hour() == 8 && now.Minute() <= 5 && lastRemindDate != today {
 				lastRemindDate = today
 
 				vacation, _ := database.GetSetting(db, "vacation_mode")
-				studyDays, _ := database.GetSetting(db, "study_days")
-
 				if vacation == "1" {
 					log.Printf("[NOTIFY] %s: рассылка пропущена (включён режим Каникулы/Сессия)", today)
 					continue
 				}
-				if studyDays == "5" && now.Weekday() == time.Saturday {
-					log.Printf("[NOTIFY] %s: рассылка пропущена (суббота, установлена 5-дневка)", today)
+
+				studyWeekdays, _ := database.GetSetting(db, "study_weekdays")
+				if studyWeekdays == "" {
+					studyWeekdays = "1,2,3,4,5,6"
+				}
+				todayCode := fmt.Sprintf("%d", int(now.Weekday()))
+				isStudyDay := false
+				for _, d := range strings.Split(studyWeekdays, ",") {
+					if d == todayCode {
+						isStudyDay = true
+						break
+					}
+				}
+				if !isStudyDay {
+					log.Printf("[NOTIFY] %s: рассылка пропущена (выходной день по графику группы)", today)
 					continue
 				}
 

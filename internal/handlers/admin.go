@@ -30,11 +30,13 @@ func (h *BotHandler) renderAdminMenu(c tele.Context, isEdit bool) error {
 	btnManageQ := menu.Data("⚙️ Управление очередями", "q_list", "")
 	btnRatings := menu.Data("📈 Баллы (Физ/Ист)", "adm_rate_pick", "")
 	btnTrusted := menu.Data("🟢 Надёжные люди", "adm_trust_list", "")
+	btnSchedule := menu.Data("🗓 График учёбы / Каникулы", "adm_schedule_menu", "")
 
 	menu.Inline(
 		menu.Row(btnSummary, btnManual),
 		menu.Row(btnNewQueue, btnManageQ),
 		menu.Row(btnRatings, btnTrusted),
+		menu.Row(btnSchedule),
 		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
 
@@ -60,6 +62,33 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 	case "adm_back":
 		_ = c.Respond()
 		return h.renderAdminMenu(c, true)
+
+	case "adm_toggle_day":
+		cur, _ := database.GetSetting(h.DB, "study_weekdays")
+		if cur == "" {
+			cur = "1,2,3,4,5,6"
+		}
+		active := make(map[string]bool)
+		for _, d := range strings.Split(cur, ",") {
+			if d != "" {
+				active[d] = true
+			}
+		}
+		if active[data] {
+			delete(active, data)
+		} else {
+			active[data] = true
+		}
+
+		var updated []string
+		for _, d := range []string{"1", "2", "3", "4", "5", "6", "0"} {
+			if active[d] {
+				updated = append(updated, d)
+			}
+		}
+		_ = database.SetSetting(h.DB, "study_weekdays", strings.Join(updated, ","))
+		_ = c.Respond(&tele.CallbackResponse{Text: "График обновлён!"})
+		return h.renderScheduleMenu(c)
 
 	case "adm_summary":
 		_ = c.Respond()
@@ -416,17 +445,24 @@ func (h *BotHandler) renderTrustedList(c tele.Context) error {
 }
 
 func (h *BotHandler) renderScheduleMenu(c tele.Context) error {
-	studyDays, _ := database.GetSetting(h.DB, "study_days")
-	if studyDays == "" {
-		studyDays = "6"
+	cur, _ := database.GetSetting(h.DB, "study_weekdays")
+	if cur == "" {
+		cur = "1,2,3,4,5,6"
 	}
+	active := make(map[string]bool)
+	for _, d := range strings.Split(cur, ",") {
+		active[d] = true
+	}
+
+	dayBtn := func(code, name string, m *tele.ReplyMarkup) tele.Btn {
+		icon := "❌ "
+		if active[code] {
+			icon = "✅ "
+		}
+		return m.Data(icon+name, "adm_toggle_day", code)
+	}
+
 	vacation, _ := database.GetSetting(h.DB, "vacation_mode")
-
-	daysBtnText := "📅 Учебная неделя: 6 дней (Пн–Сб)"
-	if studyDays == "5" {
-		daysBtnText = "📅 Учебная неделя: 5 дней (Пн–Пт)"
-	}
-
 	vacBtnText := "🏖 Каникулы / Сессия: ВЫКЛ"
 	if vacation == "1" {
 		vacBtnText = "🏖 Каникулы / Сессия: ВКЛ (рассылка на паузе)"
@@ -434,13 +470,14 @@ func (h *BotHandler) renderScheduleMenu(c tele.Context) error {
 
 	menu := &tele.ReplyMarkup{}
 	menu.Inline(
-		menu.Row(menu.Data(daysBtnText, "adm_toggle_days", "")),
+		menu.Row(dayBtn("1", "Пн", menu), dayBtn("2", "Вт", menu), dayBtn("3", "Ср", menu), dayBtn("4", "Чт", menu)),
+		menu.Row(dayBtn("5", "Пт", menu), dayBtn("6", "Сб", menu), dayBtn("0", "Вс", menu)),
 		menu.Row(menu.Data(vacBtnText, "adm_toggle_vacation", "")),
 		menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")),
 	)
 
-	text := "🗓 **Режим учёбы и рассылки**\n\n" +
-		"• **5/6-дневка:** определяет, отправлять ли утренние напоминания в субботу.\n" +
+	text := "🗓 **График учёбы и рассылки**\n\n" +
+		"• Выбери учебные дни недели — в дни с `❌` утренняя рассылка в 08:00 приходить не будет.\n" +
 		"• **Каникулы / Сессия:** ставит на паузу все утренние уведомления для всей группы."
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
