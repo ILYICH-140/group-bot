@@ -91,23 +91,17 @@ func main() {
 
 	b.Handle("/start", h.HandleStart)
 	b.Handle("/settopic", h.HandleSetTopic)
+	// Старые текстовые кнопки нижней клавиатуры — оставляем для тех, у кого она ещё не убрана
 	b.Handle("📅 Моя посещаемость", h.HandleAttendanceMenu)
 	b.Handle("📋 Очереди", h.HandleQueuesMenu)
 	b.Handle("👑 Панель старосты", h.HandleAdminMenu)
 	b.Handle("📊 Рейтинг ответов", h.HandleRatingsMenu)
 	b.Handle("👤 Мой профиль", h.HandleProfile)
-	b.Handle(&tele.InlineButton{Unique: "prof_toggle_ill"}, h.HandleProfileCallback)
-	b.Handle(&tele.InlineButton{Unique: "prof_toggle_remind"}, h.HandleProfileCallback)
-	b.Handle(&tele.InlineButton{Unique: "prof_refresh"}, h.HandleProfileCallback)
-	b.Handle(&tele.InlineButton{Unique: "nav_main"}, h.HandleNavCallback)
-	b.Handle(&tele.InlineButton{Unique: "nav_attend"}, h.HandleNavCallback)
-	b.Handle(&tele.InlineButton{Unique: "nav_queues"}, h.HandleNavCallback)
-	b.Handle(&tele.InlineButton{Unique: "nav_ratings"}, h.HandleNavCallback)
-	b.Handle(&tele.InlineButton{Unique: "nav_profile"}, h.HandleNavCallback)
-	b.Handle(&tele.InlineButton{Unique: "nav_admin"}, h.HandleNavCallback)
 	b.Handle(tele.OnText, h.HandleText)
 
-	// Единый маршрутизатор inline-кнопок (напрямую парсим сырой Data от Telegram)
+	// Единый маршрутизатор inline-кнопок (напрямую парсим сырой Data от Telegram).
+	// Все uniques (nav_*, prof_*, q_*, adm_*, att_*, rate_*) идут через него
+	// и попадают в единый лог [CALLBACK].
 	b.Handle(tele.OnCallback, func(c tele.Context) error {
 		raw := strings.TrimPrefix(strings.TrimSpace(c.Callback().Data), "\f")
 		parts := strings.SplitN(raw, "|", 2)
@@ -126,23 +120,20 @@ func main() {
 		}
 		log.Printf("[CALLBACK] %s | btn=%q data=%q", who, unique, payload)
 
-		if strings.HasPrefix(unique, "adm_") {
+		switch {
+		case strings.HasPrefix(unique, "adm_"):
 			return h.HandleAdminCallback(c)
-		}
-		if strings.HasPrefix(unique, "q_") {
+		case strings.HasPrefix(unique, "q_"):
 			return h.HandleQueueCallback(c)
-		}
-		if strings.HasPrefix(unique, "rate_") {
+		case strings.HasPrefix(unique, "rate_"):
 			return h.HandleRatingCallback(c)
-		}
-		if strings.HasPrefix(unique, "nav_") {
+		case strings.HasPrefix(unique, "nav_"):
 			return h.HandleNavCallback(c)
-		}
-		if strings.HasPrefix(unique, "prof_") {
+		case strings.HasPrefix(unique, "prof_"):
 			return h.HandleProfileCallback(c)
+		default:
+			return h.HandleAttendanceCallback(c)
 		}
-
-		return h.HandleAttendanceCallback(c)
 	})
 
 	// Фоновый воркер для автоматического открытия очередей и утренних уведомлений по МСК
@@ -154,8 +145,6 @@ func main() {
 
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
-		lastRemindDate := ""
-		lastIllDate := ""
 
 		for range ticker.C {
 			now := time.Now().In(msk)
@@ -173,116 +162,121 @@ func main() {
 
 			today := now.Format("2006-01-02")
 
-			// Автопродление больничного и сброс истёкших страйков (раз в день после 00:05 МСК)
-			if lastIllDate != today && now.Hour() == 0 && now.Minute() >= 5 {
-				lastIllDate = today
-				_ = database.ResetExpiredStrikes(db)
-				h.ReloadStudentsCache()
-				if students, err := database.GetAllStudents(db); err == nil {
-					for _, s := range students {
-						if s.IsIll {
-							_ = database.SetAttendance(db, s.ID, today, "ill", "", "auto")
+			// Автопродление больничного и сброс истёкших страйков (раз в день после 00:05 МСК).
+			// Дата последнего запуска хранится в БД, поэтому рестарт бота не повторит операцию.
+			if now.Hour() == 0 && now.Minute() >= 5 {
+				if lastReset, _ := database.GetSetting(db, "last_daily_reset_date"); lastReset != today {
+					_ = database.SetSetting(db, "last_daily_reset_date", today)
+					_ = database.ResetExpiredStrikes(db)
+					h.ReloadStudentsCache()
+					if students, err := database.GetAllStudents(db); err == nil {
+						for _, s := range students {
+							if s.IsIll {
+								_ = database.SetAttendance(db, s.ID, today, "ill", "", "auto")
+							}
 						}
 					}
 				}
 			}
 
-			// Утренняя рассылка в 08:00 МСК (окно 08:00–08:05)
-			if now.Hour() == 8 && now.Minute() <= 5 && lastRemindDate != today {
-				lastRemindDate = today
+			// Утренняя рассылка в 08:00 МСК (окно 08:00–08:05).
+			// last_morning_notify_date в БД защищает от дублей после рестарта в окне рассылки.
+			if now.Hour() == 8 && now.Minute() <= 5 {
+				if lastNotify, _ := database.GetSetting(db, "last_morning_notify_date"); lastNotify != today {
+					_ = database.SetSetting(db, "last_morning_notify_date", today)
 
-				vacation, _ := database.GetSetting(db, "vacation_mode")
-				if vacation == "1" {
-					log.Printf("[NOTIFY] %s: рассылка пропущена (включён режим Каникулы/Сессия)", today)
-					continue
-				}
-
-				studyWeekdays, _ := database.GetSetting(db, "study_weekdays")
-				if studyWeekdays == "" {
-					studyWeekdays = "1,2,3,4,5,6"
-				}
-				todayCode := fmt.Sprintf("%d", int(now.Weekday()))
-				isStudyDay := false
-				for _, d := range strings.Split(studyWeekdays, ",") {
-					if d == todayCode {
-						isStudyDay = true
-						break
+					vacation, _ := database.GetSetting(db, "vacation_mode")
+					if vacation == "1" {
+						log.Printf("[NOTIFY] %s: рассылка пропущена (включён режим Каникулы/Сессия)", today)
+						continue
 					}
-				}
-				if !isStudyDay {
-					log.Printf("[NOTIFY] %s: рассылка пропущена (выходной день по графику группы)", today)
-					continue
-				}
 
-				if students, err := database.GetAllStudents(db); err == nil {
-					sentCount, editedCount, errCount := 0, 0, 0
-					for _, s := range students {
-						if !s.RemindEnabled || s.IsIll {
-							continue
+					studyWeekdays, _ := database.GetSetting(db, "study_weekdays")
+					if studyWeekdays == "" {
+						studyWeekdays = "1,2,3,4,5,6"
+					}
+					todayCode := fmt.Sprintf("%d", int(now.Weekday()))
+					isStudyDay := false
+					for _, d := range strings.Split(studyWeekdays, ",") {
+						if d == todayCode {
+							isStudyDay = true
+							break
 						}
-						att, _ := database.GetAttendance(db, s.ID, today)
-						if att != nil {
-							continue
-						}
+					}
+					if !isStudyDay {
+						log.Printf("[NOTIFY] %s: рассылка пропущена (выходной день по графику группы)", today)
+						continue
+					}
 
-						recipient := &tele.User{ID: s.TelegramID}
-						menu := &tele.ReplyMarkup{}
-						if s.IsTrusted {
-							menu.Inline(
-								menu.Row(
-									menu.Data("❌ Сегодня пропускаю", "att_set", today+"|absent"),
-									menu.Data("🕒 Выбрать пары", "att_part_open", today+"|"),
-								),
-							)
-							msg := fmt.Sprintf(
-								"⭐ **Доброе утро (%s)!** Ты отмечен на все пары автоматически.\nЕсли сегодня планы изменились — выбери вариант ниже:",
-								now.Format("02.01"),
-							)
+					if students, err := database.GetAllStudents(db); err == nil {
+						sentCount, editedCount, errCount := 0, 0, 0
+						for _, s := range students {
+							if !s.RemindEnabled || s.IsIll {
+								continue
+							}
+							att, _ := database.GetAttendance(db, s.ID, today)
+							if att != nil {
+								continue
+							}
 
-							silentAfter, _ := database.GetSetting(db, "trusted_silent_after")
-							isSilentMode := silentAfter != "" && today >= silentAfter
+							recipient := &tele.User{ID: s.TelegramID}
+							menu := &tele.ReplyMarkup{}
+							if s.IsTrusted {
+								menu.Inline(
+									menu.Row(
+										menu.Data("❌ Сегодня пропускаю", "att_set", today+"|absent"),
+										menu.Data("🕒 Выбрать пары", "att_part_open", today+"|"),
+									),
+								)
+								msg := fmt.Sprintf(
+									"⭐ **Доброе утро (%s)!** Ты отмечен на все пары автоматически.\nЕсли сегодня планы изменились — выбери вариант ниже:",
+									now.Format("02.01"),
+								)
 
-							if isSilentMode && s.LastMorningMsg != 0 {
-								oldMsg := &tele.Message{ID: s.LastMorningMsg, Chat: &tele.Chat{ID: s.TelegramID}}
-								if _, err := b.Edit(oldMsg, msg, menu, tele.ModeMarkdown); err == nil {
-									editedCount++
-									log.Printf("[NOTIFY] %s -> %s (id=%d): тихое обновление [OK]", today, s.FullName, s.TelegramID)
-									continue
+								silentAfter, _ := database.GetSetting(db, "trusted_silent_after")
+								isSilentMode := silentAfter != "" && today >= silentAfter
+
+								if isSilentMode && s.LastMorningMsg != 0 {
+									oldMsg := &tele.Message{ID: s.LastMorningMsg, Chat: &tele.Chat{ID: s.TelegramID}}
+									if _, err := b.Edit(oldMsg, msg, menu, tele.ModeMarkdown); err == nil {
+										editedCount++
+										log.Printf("[NOTIFY] %s -> %s (id=%d): тихое обновление [OK]", today, s.FullName, s.TelegramID)
+										continue
+									}
+								}
+
+								if sent, err := b.Send(recipient, msg, menu, tele.ModeMarkdown); err == nil && sent != nil {
+									_ = database.UpdateLastMorningMsg(db, s.ID, sent.ID)
+									sentCount++
+									log.Printf("[NOTIFY] %s -> %s (id=%d): отправлено [OK]", today, s.FullName, s.TelegramID)
+								} else {
+									errCount++
+									log.Printf("[NOTIFY] %s -> %s (id=%d): ошибка доставки: %v", today, s.FullName, s.TelegramID, err)
+								}
+							} else {
+								menu.Inline(
+									menu.Row(
+										menu.Data("✅ Буду весь день", "att_set", today+"|present"),
+										menu.Data("❌ Отсутствую", "att_set", today+"|absent"),
+									),
+									menu.Row(
+										menu.Data("🕒 Выбрать пары", "att_part_open", today+"|"),
+									),
+								)
+								msg := fmt.Sprintf("⏰ **Доброе утро!** Отметь посещаемость на сегодня (%s):", now.Format("02.01"))
+								if _, err := b.Send(recipient, msg, menu, tele.ModeMarkdown); err == nil {
+									sentCount++
+									log.Printf("[NOTIFY] %s -> %s (id=%d): отправлено [OK]", today, s.FullName, s.TelegramID)
+								} else {
+									errCount++
+									log.Printf("[NOTIFY] %s -> %s (id=%d): ошибка доставки: %v", today, s.FullName, s.TelegramID, err)
 								}
 							}
-
-							if sent, err := b.Send(recipient, msg, menu, tele.ModeMarkdown); err == nil && sent != nil {
-								_ = database.UpdateLastMorningMsg(db, s.ID, sent.ID)
-								sentCount++
-								log.Printf("[NOTIFY] %s -> %s (id=%d): отправлено [OK]", today, s.FullName, s.TelegramID)
-							} else {
-								errCount++
-								log.Printf("[NOTIFY] %s -> %s (id=%d): ошибка доставки: %v", today, s.FullName, s.TelegramID, err)
-							}
-						} else {
-							menu.Inline(
-								menu.Row(
-									menu.Data("✅ Буду весь день", "att_set", today+"|present"),
-									menu.Data("❌ Отсутствую", "att_set", today+"|absent"),
-								),
-								menu.Row(
-									menu.Data("🕒 Выбрать пары", "att_part_open", today+"|"),
-								),
-							)
-							msg := fmt.Sprintf("⏰ **Доброе утро!** Отметь посещаемость на сегодня (%s):", now.Format("02.01"))
-							if _, err := b.Send(recipient, msg, menu, tele.ModeMarkdown); err == nil {
-								sentCount++
-								log.Printf("[NOTIFY] %s -> %s (id=%d): отправлено [OK]", today, s.FullName, s.TelegramID)
-							} else {
-								errCount++
-								log.Printf("[NOTIFY] %s -> %s (id=%d): ошибка доставки: %v", today, s.FullName, s.TelegramID, err)
-							}
 						}
+						log.Printf("[NOTIFY SUMMARY] %s: отправлено=%d, тихо обновлено=%d, ошибок=%d", today, sentCount, editedCount, errCount)
 					}
-					log.Printf("[NOTIFY SUMMARY] %s: отправлено=%d, тихо обновлено=%d, ошибок=%d", today, sentCount, editedCount, errCount)
 				}
 			}
-
 		}
 	}()
 
