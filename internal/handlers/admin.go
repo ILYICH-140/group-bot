@@ -3,7 +3,6 @@ package handlers
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"group-bot/internal/database"
 	"group-bot/internal/models"
@@ -18,10 +17,10 @@ func (h *BotHandler) HandleAdminMenu(c tele.Context) error {
 		return nil // Игнорируем, если нажал не админ
 	}
 
-	return h.renderAdminMenu(c, false)
+	return h.renderAdminMenu(c)
 }
 
-func (h *BotHandler) renderAdminMenu(c tele.Context, isEdit bool) error {
+func (h *BotHandler) renderAdminMenu(c tele.Context) error {
 	menu := &tele.ReplyMarkup{}
 
 	btnSummary := menu.Data("📊 Сводка на сегодня", "adm_summary", "")
@@ -30,18 +29,18 @@ func (h *BotHandler) renderAdminMenu(c tele.Context, isEdit bool) error {
 	btnManageQ := menu.Data("⚙️ Управление очередями", "q_list", "")
 	btnRatings := menu.Data("📈 Баллы (Физ/Ист)", "adm_rate_pick", "")
 	btnTrusted := menu.Data("🟢 Надёжные люди", "adm_trust_list", "")
+	btnSchedule := menu.Data("🗓 График учёбы / Каникулы", "adm_schedule_menu", "")
+	btnWeekly := menu.Data("📉 Отчёт за неделю", "adm_weekly_report", "")
 
 	menu.Inline(
 		menu.Row(btnSummary, btnManual),
 		menu.Row(btnNewQueue, btnManageQ),
 		menu.Row(btnRatings, btnTrusted),
+		menu.Row(btnSchedule, btnWeekly),
 		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
 
 	text := "👑 **Панель старосты**\nВыбери инструмент управления группой:"
-	if isEdit {
-		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
-	}
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
@@ -54,12 +53,39 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 	unique := strings.TrimSpace(c.Callback().Unique)
 	data := strings.TrimSpace(c.Callback().Data)
-	today := time.Now().Format("2006-01-02")
+	today := todayMSK()
 
 	switch unique {
 	case "adm_back":
 		_ = c.Respond()
-		return h.renderAdminMenu(c, true)
+		return h.renderAdminMenu(c)
+
+	case "adm_toggle_day":
+		cur, _ := database.GetSetting(h.DB, "study_weekdays")
+		if cur == "" {
+			cur = "1,2,3,4,5,6"
+		}
+		active := make(map[string]bool)
+		for _, d := range strings.Split(cur, ",") {
+			if d != "" {
+				active[d] = true
+			}
+		}
+		if active[data] {
+			delete(active, data)
+		} else {
+			active[data] = true
+		}
+
+		var updated []string
+		for _, d := range []string{"1", "2", "3", "4", "5", "6", "0"} {
+			if active[d] {
+				updated = append(updated, d)
+			}
+		}
+		_ = database.SetSetting(h.DB, "study_weekdays", strings.Join(updated, ","))
+		_ = c.Respond(&tele.CallbackResponse{Text: "График обновлён!"})
+		return h.renderScheduleMenu(c)
 
 	case "adm_summary":
 		_ = c.Respond()
@@ -68,12 +94,18 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			return h.sendOrEdit(c, "Ошибка загрузки списка группы.")
 		}
 
+		records, _ := database.GetAttendanceRange(h.DB, today, today)
+		attMap := make(map[int64]*models.Attendance, len(records))
+		for i := range records {
+			attMap[records[i].StudentID] = &records[i]
+		}
+
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("📊 **Сводка посещаемости на %s:**\n\n", formatDisplayDate(today)))
 
 		presentCount := 0
 		for i, s := range students {
-			att, _ := database.GetAttendance(h.DB, s.ID, today)
+			att := attMap[s.ID]
 			icon := "⏳"
 			note := "не отметился"
 
@@ -111,11 +143,10 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			}
 
 			if note != "" {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s — %s\n", i+1, icon, s.FullName, selfBadge, note))
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s — %s\n", i+1, icon, escapeMD(s.FullName), selfBadge, note))
 			} else {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s\n", i+1, icon, s.FullName, selfBadge))
+				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s\n", i+1, icon, escapeMD(s.FullName), selfBadge))
 			}
-
 		}
 		sb.WriteString(fmt.Sprintf("\nИтого на парах: **%d из %d**", presentCount, len(students)))
 
@@ -126,11 +157,18 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 	case "adm_manual_list":
 		_ = c.Respond()
 		students, _ := database.GetAllStudents(h.DB)
+
+		records, _ := database.GetAttendanceRange(h.DB, today, today)
+		attMap := make(map[int64]*models.Attendance, len(records))
+		for i := range records {
+			attMap[records[i].StudentID] = &records[i]
+		}
+
 		menu := &tele.ReplyMarkup{}
 		var rows []tele.Row
 
 		getStatusIcon := func(s models.Student) string {
-			att, _ := database.GetAttendance(h.DB, s.ID, today)
+			att := attMap[s.ID]
 			if att == nil {
 				if s.IsTrusted {
 					return "✅ "
@@ -208,7 +246,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		)
 		text := fmt.Sprintf(
 			"✍️ **Ручная отметка (%s)**\nСтудент: **%s**%s\nТекущий статус: **%s**\n\nВыбери новый статус:",
-			formatDisplayDate(today), targetName, trustBadge, currentStatus,
+			formatDisplayDate(today), escapeMD(targetName), trustBadge, currentStatus,
 		)
 		return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 
@@ -281,10 +319,10 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			menu.Row(menu.Data("⬅️ Назад в панель", "adm_back", "")),
 		)
 		return h.sendOrEdit(c, "📈 **Управление баллами (Физика / История)**\nВыбери действие:", menu, tele.ModeMarkdown)
+
 	case "adm_weekly_report":
 		_ = c.Respond()
-		now := time.Now()
-		// Находим понедельник текущей недели
+		now := nowMSK()
 		offset := (int(now.Weekday()) + 6) % 7
 		monday := now.AddDate(0, 0, -offset)
 		saturday := monday.AddDate(0, 0, 5)
@@ -295,7 +333,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		students, _ := database.GetAllStudents(h.DB)
 		records, _ := database.GetAttendanceRange(h.DB, startStr, endStr)
 
-		// Индексируем отметки: studentID -> lessonDate -> status
 		attMap := make(map[int64]map[string]string)
 		for _, r := range records {
 			if attMap[r.StudentID] == nil {
@@ -304,18 +341,26 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			attMap[r.StudentID][r.LessonDate] = r.Status
 		}
 
-		studyDaysSetting, _ := database.GetSetting(h.DB, "study_days")
-		daysCount := 6
-		if studyDaysSetting == "5" {
-			daysCount = 5
+		studyWeekdays, _ := database.GetSetting(h.DB, "study_weekdays")
+		if studyWeekdays == "" {
+			studyWeekdays = "1,2,3,4,5,6"
+		}
+		active := make(map[string]bool)
+		for _, d := range strings.Split(studyWeekdays, ",") {
+			if d != "" {
+				active[d] = true
+			}
 		}
 
-		// Считаем прошедшие учебные дни этой недели (не включая будущие дни)
 		var passedDates []string
-		for d := 0; d < daysCount; d++ {
+		for d := 0; d < 7; d++ {
 			dayDate := monday.AddDate(0, 0, d)
-			if dayDate.Format("2006-01-02") <= now.Format("2006-01-02") {
-				passedDates = append(passedDates, dayDate.Format("2006-01-02"))
+			dayStr := dayDate.Format("2006-01-02")
+			if dayStr > today {
+				break
+			}
+			if active[fmt.Sprintf("%d", int(dayDate.Weekday()))] {
+				passedDates = append(passedDates, dayStr)
 			}
 		}
 
@@ -346,7 +391,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 					}
 				}
 			}
-			sb.WriteString(fmt.Sprintf("%d. **%s** — ✅ %d | ❌ %d | 🤒 %d\n", i+1, s.FullName, presentDays, absentDays, illDays))
+			sb.WriteString(fmt.Sprintf("%d. **%s** — ✅ %d | ❌ %d | 🤒 %d\n", i+1, escapeMD(s.FullName), presentDays, absentDays, illDays))
 		}
 
 		menu := &tele.ReplyMarkup{}
@@ -355,17 +400,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 	case "adm_schedule_menu":
 		_ = c.Respond()
-		return h.renderScheduleMenu(c)
-
-	case "adm_toggle_days":
-		cur, _ := database.GetSetting(h.DB, "study_days")
-		if cur == "5" {
-			_ = database.SetSetting(h.DB, "study_days", "6")
-			_ = c.Respond(&tele.CallbackResponse{Text: "Включена 6-дневка (Пн–Сб)"})
-		} else {
-			_ = database.SetSetting(h.DB, "study_days", "5")
-			_ = c.Respond(&tele.CallbackResponse{Text: "Включена 5-дневка (Пн–Пт)"})
-		}
 		return h.renderScheduleMenu(c)
 
 	case "adm_toggle_vacation":
@@ -378,7 +412,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			_ = c.Respond(&tele.CallbackResponse{Text: "🏖 Режим каникул/сессии включён!"})
 		}
 		return h.renderScheduleMenu(c)
-
 	}
 
 	return c.Respond()
@@ -416,17 +449,24 @@ func (h *BotHandler) renderTrustedList(c tele.Context) error {
 }
 
 func (h *BotHandler) renderScheduleMenu(c tele.Context) error {
-	studyDays, _ := database.GetSetting(h.DB, "study_days")
-	if studyDays == "" {
-		studyDays = "6"
+	cur, _ := database.GetSetting(h.DB, "study_weekdays")
+	if cur == "" {
+		cur = "1,2,3,4,5,6"
 	}
+	active := make(map[string]bool)
+	for _, d := range strings.Split(cur, ",") {
+		active[d] = true
+	}
+
+	dayBtn := func(code, name string, m *tele.ReplyMarkup) tele.Btn {
+		icon := "❌ "
+		if active[code] {
+			icon = "✅ "
+		}
+		return m.Data(icon+name, "adm_toggle_day", code)
+	}
+
 	vacation, _ := database.GetSetting(h.DB, "vacation_mode")
-
-	daysBtnText := "📅 Учебная неделя: 6 дней (Пн–Сб)"
-	if studyDays == "5" {
-		daysBtnText = "📅 Учебная неделя: 5 дней (Пн–Пт)"
-	}
-
 	vacBtnText := "🏖 Каникулы / Сессия: ВЫКЛ"
 	if vacation == "1" {
 		vacBtnText = "🏖 Каникулы / Сессия: ВКЛ (рассылка на паузе)"
@@ -434,13 +474,14 @@ func (h *BotHandler) renderScheduleMenu(c tele.Context) error {
 
 	menu := &tele.ReplyMarkup{}
 	menu.Inline(
-		menu.Row(menu.Data(daysBtnText, "adm_toggle_days", "")),
+		menu.Row(dayBtn("1", "Пн", menu), dayBtn("2", "Вт", menu), dayBtn("3", "Ср", menu), dayBtn("4", "Чт", menu)),
+		menu.Row(dayBtn("5", "Пт", menu), dayBtn("6", "Сб", menu), dayBtn("0", "Вс", menu)),
 		menu.Row(menu.Data(vacBtnText, "adm_toggle_vacation", "")),
 		menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")),
 	)
 
-	text := "🗓 **Режим учёбы и рассылки**\n\n" +
-		"• **5/6-дневка:** определяет, отправлять ли утренние напоминания в субботу.\n" +
+	text := "🗓 **График учёбы и рассылки**\n\n" +
+		"• Выбери учебные дни недели — в дни с `❌` утренняя рассылка в 08:00 приходить не будет.\n" +
 		"• **Каникулы / Сессия:** ставит на паузу все утренние уведомления для всей группы."
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }

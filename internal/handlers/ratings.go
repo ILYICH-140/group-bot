@@ -17,16 +17,19 @@ func (h *BotHandler) HandleRatingsMenu(c tele.Context) error {
 	if err != nil || student == nil {
 		return nil
 	}
-	return h.renderRatingCard(c, student, "physics", false)
+	return h.renderRatingCard(c, student, "physics")
 }
 
-func (h *BotHandler) renderRatingCard(c tele.Context, viewer *models.Student, subject string, isEdit bool) error {
-	students, err := database.GetAllStudents(h.DB)
-	if err != nil {
-		return c.Send("Ошибка загрузки рейтинга.")
+func (h *BotHandler) renderRatingCard(c tele.Context, viewer *models.Student, subject string) error {
+	students := h.GetCachedStudents()
+	if len(students) == 0 {
+		var err error
+		students, err = database.GetAllStudents(h.DB)
+		if err != nil {
+			return c.Send("Ошибка загрузки рейтинга.")
+		}
 	}
 
-	// Достаём баллы по нужному предмету и ищем минимум/максимум для светофора
 	getScore := func(s models.Student) int {
 		if subject == "physics" {
 			return s.PhysicsAnswers
@@ -45,7 +48,6 @@ func (h *BotHandler) renderRatingCard(c tele.Context, viewer *models.Student, su
 		}
 	}
 
-	// Сортируем: сверху те, у кого меньше ответов (чтобы сразу видеть, кому уступать доклад)
 	sort.Slice(students, func(i, j int) bool {
 		si, sj := getScore(students[i]), getScore(students[j])
 		if si != sj {
@@ -73,7 +75,11 @@ func (h *BotHandler) renderRatingCard(c tele.Context, viewer *models.Student, su
 				icon = "🟡"
 			}
 		}
-		sb.WriteString(fmt.Sprintf("%s **%d** — %s\n", icon, sc, s.FullName))
+		youMark := ""
+		if viewer != nil && s.ID == viewer.ID {
+			youMark = " **(ты)**"
+		}
+		sb.WriteString(fmt.Sprintf("%s **%d** — %s%s\n", icon, sc, escapeMD(s.FullName), youMark))
 	}
 
 	menu := &tele.ReplyMarkup{}
@@ -111,7 +117,7 @@ func (h *BotHandler) HandleRatingCallback(c tele.Context) error {
 	switch unique {
 	case "rate_tab":
 		_ = c.Respond()
-		return h.renderRatingCard(c, viewer, data, true)
+		return h.renderRatingCard(c, viewer, data)
 
 	case "rate_edit":
 		if viewer.Role != "admin" {
@@ -132,6 +138,7 @@ func (h *BotHandler) HandleRatingCallback(c tele.Context) error {
 			fmt.Sscanf(parts[1], "%d", &targetID)
 			fmt.Sscanf(parts[2], "%d", &delta)
 			_ = database.AddSubjectAnswer(h.DB, targetID, subject, delta)
+			h.ReloadStudentsCache()
 			_ = c.Respond(&tele.CallbackResponse{Text: "Балл обновлён!"})
 			return h.renderRatingEditList(c, subject)
 		}
@@ -144,15 +151,19 @@ func (h *BotHandler) HandleRatingCallback(c tele.Context) error {
 			return c.Respond(&tele.CallbackResponse{Text: "⚠️ Нажми ещё раз за 5 сек, чтобы обнулить всю тему!", ShowAlert: true})
 		}
 		_ = database.ResetSubjectAnswers(h.DB, data)
+		h.ReloadStudentsCache()
 		_ = c.Respond(&tele.CallbackResponse{Text: "🔄 Счётчики по теме обнулены!"})
-		return h.renderRatingCard(c, viewer, data, true)
+		return h.renderRatingCard(c, viewer, data)
 	}
 
 	return c.Respond()
 }
 
 func (h *BotHandler) renderRatingEditList(c tele.Context, subject string) error {
-	students, _ := database.GetAllStudents(h.DB)
+	students := h.GetCachedStudents()
+	if len(students) == 0 {
+		students, _ = database.GetAllStudents(h.DB)
+	}
 	menu := &tele.ReplyMarkup{}
 	var rows []tele.Row
 

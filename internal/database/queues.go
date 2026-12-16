@@ -166,15 +166,20 @@ type QueueParticipant struct {
 	JoinedAt   string
 }
 
+// GetQueueParticipants теперь делает ОДИН запрос: посещаемость подтягивается через LEFT JOIN,
+// а не отдельным запросом на каждого участника.
 func GetQueueParticipants(db *sql.DB, q *models.Queue) ([]QueueParticipant, error) {
 	query := `
-	SELECT qe.id, s.id, s.telegram_id, s.full_name, qe.position, qe.joined_at, s.is_trusted, s.is_ill
+	SELECT qe.id, s.id, s.telegram_id, s.full_name, qe.position, qe.joined_at,
+	       s.is_trusted, s.is_ill,
+	       a.status, a.attended_pairs
 	FROM queue_entries qe
 	JOIN students s ON s.id = qe.student_id
+	LEFT JOIN attendance a ON a.student_id = qe.student_id AND a.lesson_date = ?
 	WHERE qe.queue_id = ?
 	ORDER BY qe.position ASC`
 
-	rows, err := db.Query(query, q.ID)
+	rows, err := db.Query(query, q.LessonDate, q.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -183,42 +188,44 @@ func GetQueueParticipants(db *sql.DB, q *models.Queue) ([]QueueParticipant, erro
 	var list []QueueParticipant
 	for rows.Next() {
 		var p QueueParticipant
-		var isTrusted bool
-		var isIll bool
-		if err := rows.Scan(&p.EntryID, &p.StudentID, &p.TelegramID, &p.FullName, &p.Position, &p.JoinedAt, &isTrusted, &isIll); err != nil {
+		var isTrusted, isIll bool
+		var status, pairs sql.NullString
+		if err := rows.Scan(&p.EntryID, &p.StudentID, &p.TelegramID, &p.FullName, &p.Position, &p.JoinedAt, &isTrusted, &isIll, &status, &pairs); err != nil {
 			return nil, err
 		}
 
 		if isIll {
 			p.IsPresent = false
 		} else {
-			att, _ := GetAttendance(db, p.StudentID, q.LessonDate)
-			p.IsPresent = checkStudentPresence(isTrusted, att, q.PairNumber)
+			p.IsPresent = checkStudentPresenceByStatus(isTrusted, status, pairs, q.PairNumber)
 		}
 		list = append(list, p)
 	}
 	return list, rows.Err()
 }
 
-func checkStudentPresence(isTrusted bool, att *models.Attendance, pairNum int) bool {
-	if att == nil {
+func checkStudentPresenceByStatus(isTrusted bool, status, pairs sql.NullString, pairNum int) bool {
+	if !status.Valid || status.String == "" {
 		return isTrusted
 	}
-	switch att.Status {
+	switch status.String {
 	case "present":
 		return true
 	case "absent", "ill":
 		return false
 	case "partial":
+		if !pairs.Valid {
+			return false
+		}
 		pairStr := fmt.Sprintf("%d", pairNum)
-		for _, p := range strings.Split(att.AttendedPairs, ",") {
+		for _, p := range strings.Split(pairs.String, ",") {
 			if strings.TrimSpace(p) == pairStr {
 				return true
 			}
 		}
 		return false
 	}
-	return false
+	return isTrusted
 }
 
 // GetOpenQueuesByDate возвращает все открытые очереди на указанную дату
@@ -240,10 +247,21 @@ func GetOpenQueuesByDate(db *sql.DB, date string) ([]models.Queue, error) {
 	return list, rows.Err()
 }
 
-// DeleteQueue удаляет очередь из БД (записи участников удалятся сами благодаря ON DELETE CASCADE)
+// DeleteQueue удаляет очередь и все её записи в одной транзакции.
 func DeleteQueue(db *sql.DB, queueID int64) error {
-	_, err := db.Exec(`DELETE FROM queues WHERE id = ?`, queueID)
-	return err
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM queue_entries WHERE queue_id = ?`, queueID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM queues WHERE id = ?`, queueID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RemoveEntryByID удаляет конкретную запись из очереди и сдвигает остальных вверх

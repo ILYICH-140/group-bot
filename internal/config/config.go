@@ -34,29 +34,36 @@ type Config struct {
 func Load() (*Config, error) {
 	loadDotEnv(".env")
 
-	token := os.Getenv("BOT_TOKEN")
+	token := strings.TrimSpace(os.Getenv("BOT_TOKEN"))
 	if token == "" {
 		return nil, fmt.Errorf("BOT_TOKEN не задан в окружении")
 	}
 
-	adminID, err := strconv.ParseInt(os.Getenv("ADMIN_ID"), 10, 64)
+	adminStr := strings.TrimSpace(os.Getenv("ADMIN_ID"))
+	adminID, err := strconv.ParseInt(adminStr, 10, 64)
 	if err != nil || adminID == 0 {
 		return nil, fmt.Errorf("некорректный ADMIN_ID")
 	}
 
 	var deputyID int64
-	if depStr := os.Getenv("DEPUTY_ID"); depStr != "" {
+	if depStr := strings.TrimSpace(os.Getenv("DEPUTY_ID")); depStr != "" {
 		deputyID, _ = strconv.ParseInt(depStr, 10, 64)
 	}
 
-	port := os.Getenv("PORT")
+	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = "8080"
 	}
 
-	dbPath := os.Getenv("DB_PATH")
+	dbPath := strings.TrimSpace(os.Getenv("DB_PATH"))
 	if dbPath == "" {
 		dbPath = "bot.db"
+	}
+
+	tursoURL := strings.TrimSpace(os.Getenv("TURSO_URL"))
+	tursoToken := strings.TrimSpace(os.Getenv("TURSO_TOKEN"))
+	if (tursoURL == "") != (tursoToken == "") {
+		return nil, fmt.Errorf("TURSO_URL и TURSO_TOKEN должны быть заданы вместе")
 	}
 
 	students, err := loadSeedStudents()
@@ -66,15 +73,15 @@ func Load() (*Config, error) {
 
 	return &Config{
 		BotToken:    token,
-		ProxyURL:    os.Getenv("PROXY_URL"),
+		ProxyURL:    strings.TrimSpace(os.Getenv("PROXY_URL")),
 		HTTPPort:    port,
 		AdminID:     adminID,
 		DeputyID:    deputyID,
-		AllowGuests: os.Getenv("ALLOW_GUESTS") == "true",
+		AllowGuests: strings.TrimSpace(os.Getenv("ALLOW_GUESTS")) == "true",
 		DB: DBConfig{
 			LocalPath:  dbPath,
-			TursoURL:   os.Getenv("TURSO_URL"),
-			TursoToken: os.Getenv("TURSO_TOKEN"),
+			TursoURL:   tursoURL,
+			TursoToken: tursoToken,
 		},
 		Students: students,
 	}, nil
@@ -84,7 +91,7 @@ func loadSeedStudents() ([]SeedStudent, error) {
 	var rawData []byte
 	var err error
 
-	if envJSON := os.Getenv("STUDENTS_JSON"); envJSON != "" {
+	if envJSON := strings.TrimSpace(os.Getenv("STUDENTS_JSON")); envJSON != "" {
 		rawData = []byte(envJSON)
 	} else {
 		rawData, err = os.ReadFile("students.json")
