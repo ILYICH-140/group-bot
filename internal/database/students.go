@@ -3,6 +3,7 @@ package database
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"group-bot/internal/config"
@@ -24,28 +25,31 @@ func GetStudentByTelegramID(db *sql.DB, tgID int64) (*models.Student, error) {
 	return &s, nil
 }
 
+// SeedStudents добавляет студентов одним batch-запросом (1 round-trip к Turso вместо 31).
 func SeedStudents(db *sql.DB, students []config.SeedStudent, adminID int64, deputyID int64) error {
 	if len(students) == 0 {
 		return nil
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	var sb strings.Builder
+	sb.WriteString("INSERT OR IGNORE INTO students (telegram_id, full_name, role) VALUES ")
+	args := make([]any, 0, len(students)*3)
 
-	query := `INSERT OR IGNORE INTO students (telegram_id, full_name, role) VALUES (?, ?, ?)`
-	for _, s := range students {
+	for i, s := range students {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString("(?, ?, ?)")
+
 		role := "student"
 		if s.ID == adminID || (deputyID != 0 && s.ID == deputyID) {
 			role = "admin"
 		}
-		if _, err := tx.Exec(query, s.ID, s.Name, role); err != nil {
-			return err
-		}
+		args = append(args, s.ID, s.Name, role)
 	}
-	return tx.Commit()
+
+	_, err := db.Exec(sb.String(), args...)
+	return err
 }
 
 func GetAllStudents(db *sql.DB) ([]models.Student, error) {

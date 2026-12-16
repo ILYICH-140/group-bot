@@ -36,7 +36,6 @@ func (h *BotHandler) HandleSetTopic(c tele.Context) error {
 		ThreadID: c.Message().ThreadID,
 	})
 	return err
-
 }
 
 func (h *BotHandler) HandleQueuesMenu(c tele.Context) error {
@@ -110,7 +109,6 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 		_ = database.CreateStudent(h.DB, c.Sender().ID, name, "student")
 		student, _ = h.GetCachedStudent(c.Sender().ID)
-
 	}
 	if student == nil {
 		return c.Respond(&tele.CallbackResponse{Text: "Тебя нет в списке группы!", ShowAlert: true})
@@ -211,19 +209,57 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 			return c.Respond()
 		}
 		_ = c.Respond()
-		todayStr := todayMSK()
+
+		// data = "lessonDate|pairNum"
+		parts := strings.SplitN(data, "|", 2)
+		lessonDate := todayMSK()
+		if len(parts) > 0 && parts[0] != "" {
+			lessonDate = parts[0]
+		}
+		pairPart := "1"
+		if len(parts) == 2 && parts[1] != "" {
+			pairPart = parts[1]
+		}
+		baseMeta := lessonDate + "|" + pairPart
+
+		nowM := nowMSK()
+		dateSuffix := ""
+		if lessonDate != todayMSK() {
+			dateSuffix = " (" + formatDisplayDate(lessonDate) + ")"
+		}
+
 		menu := &tele.ReplyMarkup{}
-		menu.Inline(
-			menu.Row(menu.Data("🚀 Открыть сразу", "q_new_open", data+"|now")),
-			menu.Row(
-				menu.Data("⏰ Сегодня в 19:00", "q_new_open", data+"|"+todayStr+" 19:00"),
-				menu.Data("⏰ Сегодня в 20:00", "q_new_open", data+"|"+todayStr+" 20:00"),
-			),
-			menu.Row(
-				menu.Data("⏰ Сегодня в 21:00", "q_new_open", data+"|"+todayStr+" 21:00"),
-				menu.Data("⌨️ Своё время (ЧЧ:ММ)", "q_new_open", data+"|custom"),
-			),
-		)
+		rows := []tele.Row{
+			menu.Row(menu.Data("🚀 Открыть сразу", "q_new_open", baseMeta+"|now")),
+		}
+
+		var timeBtns []tele.Btn
+		for _, hm := range []string{"19:00", "20:00", "21:00"} {
+			// Для сегодняшней даты не показываем уже прошедшее время
+			if lessonDate == todayMSK() {
+				hhmm := strings.Split(hm, ":")
+				var hh, mm int
+				fmt.Sscanf(hhmm[0], "%d", &hh)
+				fmt.Sscanf(hhmm[1], "%d", &mm)
+				if hh*60+mm <= nowM.Hour()*60+nowM.Minute() {
+					continue
+				}
+			}
+			timeBtns = append(timeBtns, menu.Data("⏰ В "+hm+dateSuffix, "q_new_open", baseMeta+"|"+lessonDate+" "+hm))
+		}
+
+		for i := 0; i < len(timeBtns); i += 2 {
+			if i+1 < len(timeBtns) {
+				rows = append(rows, menu.Row(timeBtns[i], timeBtns[i+1]))
+			} else {
+				rows = append(rows, menu.Row(timeBtns[i]))
+			}
+		}
+
+		rows = append(rows, menu.Row(menu.Data("⌨️ Своё время (ЧЧ:ММ)", "q_new_open", baseMeta+"|custom")))
+		rows = append(rows, menu.Row(menu.Data("⬅️ Отмена", "q_list", "")))
+		menu.Inline(rows...)
+
 		return h.sendOrEdit(c, "⏳ **Создание очереди (Шаг 3/4)**\nКогда открыть запись для студентов?", menu, tele.ModeMarkdown)
 
 	case "q_new_open":
@@ -232,10 +268,13 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 		_ = c.Respond()
 		parts := strings.Split(data, "|")
-		// parts: [date, pairNum, openMode]
-		if len(parts) == 3 && parts[2] == "custom" {
+		// parts: [lessonDate, pairNum, openMode]
+		if len(parts) < 3 {
+			return c.Respond()
+		}
+		if parts[2] == "custom" {
 			h.setState(c.Sender().ID, fmt.Sprintf("wait_queue_time:%s|%s", parts[0], parts[1]))
-			return h.sendOrEdit(c, "⌨️ Введи время открытия записи на **сегодня** в формате `ЧЧ:ММ` (например: `20:30`):", tele.ModeMarkdown)
+			return h.sendOrEdit(c, fmt.Sprintf("⌨️ Введи время открытия записи на **%s** в формате `ЧЧ:ММ` (например: `20:30`):", formatDisplayDate(parts[0])), tele.ModeMarkdown)
 		}
 		h.setState(c.Sender().ID, "wait_queue_title:"+data)
 		return h.sendOrEdit(c, "✍️ **Создание очереди (Шаг 4/4)**\nОтправь в чат **название предмета/очереди** (например: `АиСД защита праки`):", tele.ModeMarkdown)
@@ -335,7 +374,6 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 			c.Callback().Unique = "q_members"
 			return h.handleQueueCallbackSafe(c)
 		}
-
 	}
 
 	return c.Respond()
@@ -371,7 +409,6 @@ func (h *BotHandler) BuildQueueHTMLText(q *models.Queue) string {
 	sb.WriteString(fmt.Sprintf("📅 Дата: %s (%s)\n", formatDisplayDate(q.LessonDate), pairTimes[fmt.Sprintf("%d", q.PairNumber)]))
 
 	if !q.IsOpen && q.OpenAt != "" {
-		// Извлекаем время ЧЧ:ММ из "2026-12-13 20:00"
 		openTime := q.OpenAt
 		if len(q.OpenAt) >= 16 {
 			openTime = q.OpenAt[11:16]
@@ -400,7 +437,6 @@ func (h *BotHandler) BuildQueueHTMLText(q *models.Queue) string {
 			}
 			sb.WriteString(fmt.Sprintf("%d. <a href=\"tg://user?id=%d\">%s</a>%s%s\n", p.Position, p.TelegramID, html.EscapeString(p.FullName), timeTag, warn))
 		}
-
 	}
 
 	return sb.String()

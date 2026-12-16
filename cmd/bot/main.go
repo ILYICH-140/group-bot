@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,20 @@ import (
 )
 
 func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
+	mux := newHealthMux()
+
+	go func() {
+		log.Printf("HTTP-сервер для healthcheck запущен на порту %s", port)
+		if err := http.ListenAndServe(":"+port, mux); err != nil {
+			log.Printf("Ошибка HTTP-сервера healthcheck: %v", err)
+		}
+	}()
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("Ошибка конфигурации: %v", err)
@@ -28,7 +43,6 @@ func main() {
 	}
 	defer db.Close()
 
-	// Загружаем список из 31 студента группы в БД
 	if err := database.SeedStudents(db, cfg.Students, cfg.AdminID, cfg.DeputyID); err != nil {
 		log.Fatalf("Ошибка загрузки списка группы: %v", err)
 	}
@@ -39,7 +53,6 @@ func main() {
 
 	log.Println("База данных SQLite и список группы успешно подключены!")
 
-	// Настраиваем HTTP-клиент с поддержкой прокси из .env
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 	if cfg.ProxyURL != "" {
 		proxyURL, err := url.Parse(cfg.ProxyURL)
@@ -63,7 +76,20 @@ func main() {
 		log.Fatalf("Ошибка запуска бота: %v", err)
 	}
 
-	// Защита от спама/троллей (не чаще 1 действия в 350 мс на пользователя)
+	b.Use(func(next tele.HandlerFunc) tele.HandlerFunc {
+		return func(c tele.Context) error {
+			err := next(c)
+			if err != nil {
+				if c.Sender() != nil {
+					log.Printf("[ERROR] id=%d: %v", c.Sender().ID, err)
+				} else {
+					log.Printf("[ERROR] %v", err)
+				}
+			}
+			return err
+		}
+	})
+
 	var spamMu sync.Mutex
 	lastAction := make(map[int64]time.Time)
 	b.Use(func(next tele.HandlerFunc) tele.HandlerFunc {
@@ -91,7 +117,6 @@ func main() {
 
 	b.Handle("/start", h.HandleStart)
 	b.Handle("/settopic", h.HandleSetTopic)
-	// Старые текстовые кнопки нижней клавиатуры — оставляем для тех, у кого она ещё не убрана
 	b.Handle("📅 Моя посещаемость", h.HandleAttendanceMenu)
 	b.Handle("📋 Очереди", h.HandleQueuesMenu)
 	b.Handle("👑 Панель старосты", h.HandleAdminMenu)
@@ -99,9 +124,6 @@ func main() {
 	b.Handle("👤 Мой профиль", h.HandleProfile)
 	b.Handle(tele.OnText, h.HandleText)
 
-	// Единый маршрутизатор inline-кнопок (напрямую парсим сырой Data от Telegram).
-	// Все uniques (nav_*, prof_*, q_*, adm_*, att_*, rate_*) идут через него
-	// и попадают в единый лог [CALLBACK].
 	b.Handle(tele.OnCallback, func(c tele.Context) error {
 		raw := strings.TrimPrefix(strings.TrimSpace(c.Callback().Data), "\f")
 		parts := strings.SplitN(raw, "|", 2)
@@ -136,7 +158,6 @@ func main() {
 		}
 	})
 
-	// Фоновый воркер для автоматического открытия очередей и утренних уведомлений по МСК
 	go func() {
 		msk, err := time.LoadLocation("Europe/Moscow")
 		if err != nil {
@@ -146,9 +167,13 @@ func main() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 
+		lastDailyResetDay := ""
+		lastMorningNotifyDay := ""
+
 		for range ticker.C {
 			now := time.Now().In(msk)
 			nowStr := now.Format("2006-01-02 15:04")
+			today := now.Format("2006-01-02")
 
 			readyQueues, err := database.GetQueuesReadyToOpen(db, nowStr)
 			if err == nil {
@@ -160,11 +185,7 @@ func main() {
 				}
 			}
 
-			today := now.Format("2006-01-02")
-
-			// Автопродление больничного и сброс истёкших страйков (раз в день после 00:05 МСК).
-			// Дата последнего запуска хранится в БД, поэтому рестарт бота не повторит операцию.
-			if now.Hour() == 0 && now.Minute() >= 5 {
+			if lastDailyResetDay != today && (now.Hour() > 0 || now.Minute() >= 5) {
 				if lastReset, _ := database.GetSetting(db, "last_daily_reset_date"); lastReset != today {
 					_ = database.SetSetting(db, "last_daily_reset_date", today)
 					_ = database.ResetExpiredStrikes(db)
@@ -177,17 +198,17 @@ func main() {
 						}
 					}
 				}
+				lastDailyResetDay = today
 			}
 
-			// Утренняя рассылка в 08:00 МСК (окно 08:00–08:05).
-			// last_morning_notify_date в БД защищает от дублей после рестарта в окне рассылки.
-			if now.Hour() == 8 && now.Minute() <= 5 {
+			if now.Hour() >= 8 && now.Hour() < 12 && lastMorningNotifyDay != today {
 				if lastNotify, _ := database.GetSetting(db, "last_morning_notify_date"); lastNotify != today {
 					_ = database.SetSetting(db, "last_morning_notify_date", today)
 
 					vacation, _ := database.GetSetting(db, "vacation_mode")
 					if vacation == "1" {
-						log.Printf("[NOTIFY] %s: рассылка пропущена (включён режим Каникулы/Сессия)", today)
+						log.Printf("[NOTIFY] %s: рассылка пропущена (режим Каникулы/Сессия)", today)
+						lastMorningNotifyDay = today
 						continue
 					}
 
@@ -204,9 +225,19 @@ func main() {
 						}
 					}
 					if !isStudyDay {
-						log.Printf("[NOTIFY] %s: рассылка пропущена (выходной день по графику группы)", today)
+						log.Printf("[NOTIFY] %s: рассылка пропущена (выходной по графику группы)", today)
+						lastMorningNotifyDay = today
 						continue
 					}
+
+					// Один запрос вместо 31 GetAttendance
+					todayRecords, _ := database.GetAttendanceRange(db, today, today)
+					attToday := make(map[int64]struct{}, len(todayRecords))
+					for _, r := range todayRecords {
+						attToday[r.StudentID] = struct{}{}
+					}
+
+					silentAfter, _ := database.GetSetting(db, "trusted_silent_after")
 
 					if students, err := database.GetAllStudents(db); err == nil {
 						sentCount, editedCount, errCount := 0, 0, 0
@@ -214,8 +245,7 @@ func main() {
 							if !s.RemindEnabled || s.IsIll {
 								continue
 							}
-							att, _ := database.GetAttendance(db, s.ID, today)
-							if att != nil {
+							if _, exists := attToday[s.ID]; exists {
 								continue
 							}
 
@@ -233,7 +263,6 @@ func main() {
 									now.Format("02.01"),
 								)
 
-								silentAfter, _ := database.GetSetting(db, "trusted_silent_after")
 								isSilentMode := silentAfter != "" && today >= silentAfter
 
 								if isSilentMode && s.LastMorningMsg != 0 {
@@ -275,21 +304,12 @@ func main() {
 						}
 						log.Printf("[NOTIFY SUMMARY] %s: отправлено=%d, тихо обновлено=%d, ошибок=%d", today, sentCount, editedCount, errCount)
 					}
+					lastMorningNotifyDay = today
 				}
 			}
 		}
 	}()
 
 	log.Println("Бот запущен и ждёт сообщений...")
-	// Заглушка HTTP-сервера для бесплатного тарифа Web Service (Render)
-	go func() {
-		http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("Bot is alive!"))
-		})
-		log.Printf("HTTP-сервер для healthcheck запущен на порту %s", cfg.HTTPPort)
-		_ = http.ListenAndServe(":"+cfg.HTTPPort, nil)
-	}()
-
 	b.Start()
 }

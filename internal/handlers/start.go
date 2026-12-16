@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ type BotHandler struct {
 	confirms      map[string]time.Time
 	editTimers    map[int64]*time.Timer
 	studentsCache map[int64]*models.Student
+	studentsList  []models.Student
 	ingressQueue  chan queueTask
 }
 
@@ -40,14 +42,13 @@ func NewBotHandler(db *sql.DB, adminID int64, allowGuests bool) *BotHandler {
 		confirms:      make(map[string]time.Time),
 		editTimers:    make(map[int64]*time.Timer),
 		studentsCache: make(map[int64]*models.Student),
-		ingressQueue:  make(chan queueTask, 2048), // Буфер на 2048 одновременных нажатий
+		ingressQueue:  make(chan queueTask, 2048),
 	}
 	h.ReloadStudentsCache()
 	go h.runQueueWorker()
 	return h
 }
 
-// runQueueWorker строго последовательно (FIFO) обрабатывает мутации очередей
 func (h *BotHandler) runQueueWorker() {
 	for task := range h.ingressQueue {
 		task.fn()
@@ -69,13 +70,35 @@ func (h *BotHandler) ReloadStudentsCache() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.studentsCache = make(map[int64]*models.Student, len(list))
+	h.studentsList = make([]models.Student, 0, len(list))
 	for i := range list {
 		s := list[i]
 		h.studentsCache[s.TelegramID] = &s
+		h.studentsList = append(h.studentsList, s)
 	}
 }
 
-// В GetCachedStudent заменяем рекурсивный вызов на обращение к БД:
+// GetCachedStudents возвращает отсортированный по имени список из памяти.
+// Если кэш пуст — подгружает из БД.
+func (h *BotHandler) GetCachedStudents() []models.Student {
+	h.mu.RLock()
+	if len(h.studentsList) > 0 {
+		out := make([]models.Student, len(h.studentsList))
+		copy(out, h.studentsList)
+		h.mu.RUnlock()
+		return out
+	}
+	h.mu.RUnlock()
+
+	h.ReloadStudentsCache()
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]models.Student, len(h.studentsList))
+	copy(out, h.studentsList)
+	return out
+}
+
 func (h *BotHandler) GetCachedStudent(tgID int64) (*models.Student, error) {
 	h.mu.RLock()
 	st, ok := h.studentsCache[tgID]
@@ -87,6 +110,19 @@ func (h *BotHandler) GetCachedStudent(tgID int64) (*models.Student, error) {
 	if err == nil && st != nil {
 		h.mu.Lock()
 		h.studentsCache[tgID] = st
+		found := false
+		for _, x := range h.studentsList {
+			if x.ID == st.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			h.studentsList = append(h.studentsList, *st)
+			sort.Slice(h.studentsList, func(i, j int) bool {
+				return h.studentsList[i].FullName < h.studentsList[j].FullName
+			})
+		}
 		h.mu.Unlock()
 	}
 	return st, err
@@ -138,7 +174,6 @@ func (h *BotHandler) HandleStart(c tele.Context) error {
 	if student == nil {
 		return c.Send("⛔️ Доступ закрыт. Твоего Telegram ID нет в списке группы.\nЕсли ты сменил аккаунт — напиши старосте.")
 	}
-	// Убираем устаревшую нижнюю клавиатуру при входе через /start
 	rmMenu := &tele.ReplyMarkup{RemoveKeyboard: true}
 	_ = c.Send("🧹 Убираю старую клавиатуру…", rmMenu)
 
@@ -160,13 +195,32 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 		if err != nil {
 			return c.Send("Неверный формат времени! Введи в формате `ЧЧ:ММ` (например: `20:30`):", tele.ModeMarkdown)
 		}
-		nowM := nowMSK()
-		if entered.Hour()*60+entered.Minute() <= nowM.Hour()*60+nowM.Minute() {
-			return c.Send("⏰ Это время уже прошло! Сейчас " + nowM.Format("15:04") + " по МСК. Введи время позже:")
-		}
+
 		meta := strings.TrimPrefix(state, "wait_queue_time:")
-		todayStr := todayMSK()
-		h.setState(tgID, fmt.Sprintf("wait_queue_title:%s|%s %s", meta, todayStr, timeText))
+		metaParts := strings.Split(meta, "|")
+		selectedDateStr := todayMSK()
+		pairNumStr := "1"
+		if len(metaParts) > 0 && metaParts[0] != "" {
+			selectedDateStr = metaParts[0]
+		}
+		if len(metaParts) > 1 {
+			pairNumStr = metaParts[1]
+		}
+
+		nowM := nowMSK()
+		todayStart := time.Date(nowM.Year(), nowM.Month(), nowM.Day(), 0, 0, 0, 0, mskLoc)
+		selectedDate, errDate := time.ParseInLocation("2006-01-02", selectedDateStr, mskLoc)
+		if errDate == nil {
+			if selectedDate.Before(todayStart) {
+				return c.Send("⏰ Эта дата уже прошла! Выбери дату заново:")
+			}
+			if selectedDate.Equal(todayStart) && entered.Hour()*60+entered.Minute() <= nowM.Hour()*60+nowM.Minute() {
+				return c.Send("⏰ Это время уже прошло! Сейчас " + nowM.Format("15:04") + " по МСК. Введи время позже:")
+			}
+		}
+
+		newMeta := fmt.Sprintf("%s|%s|%s %s", selectedDateStr, pairNumStr, selectedDateStr, timeText)
+		h.setState(tgID, "wait_queue_title:"+newMeta)
 		return c.Send("✍️ **Создание очереди (Шаг 4/4)**\nОтправь в чат **название предмета/очереди** (например: `АиСД защита праки`):", tele.ModeMarkdown)
 	}
 
@@ -184,7 +238,7 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 		fmt.Sscanf(parts[1], "%d", &pairNum)
 
 		openAt := ""
-		if len(parts) == 3 && parts[2] != "now" {
+		if len(parts) >= 3 && parts[2] != "now" {
 			openAt = parts[2]
 		}
 
@@ -207,14 +261,23 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 		h.setState(tgID, "")
 
 		q, _ := database.GetQueueByID(h.DB, qID)
+		if q == nil {
+			return c.Send("Ошибка: очередь создана, но не найдена в БД.")
+		}
 		text := h.BuildQueueHTMLText(q)
 
 		menu := &tele.ReplyMarkup{}
 		if q.IsOpen {
-			menu.Inline(menu.Row(
-				menu.Data("➕ Записаться", "q_join", fmt.Sprintf("%d", q.ID)),
-				menu.Data("❌ Выйти", "q_leave", fmt.Sprintf("%d", q.ID)),
-			))
+			qIDStr := fmt.Sprintf("%d", q.ID)
+			menu.Inline(
+				menu.Row(
+					menu.Data("➕ Записаться", "q_join", qIDStr),
+					menu.Data("❌ Выйти", "q_leave", qIDStr),
+				),
+				menu.Row(
+					menu.Data("⏬ Пропустить место", "q_skip", qIDStr),
+				),
+			)
 		}
 
 		sentMsg, err := c.Bot().Send(&tele.Chat{ID: chatID}, text, &tele.SendOptions{
@@ -233,8 +296,6 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 	return nil
 }
 
-// sendOrEdit редактирует сообщение при клике по inline-кнопке или отправляет новое при вводе текста
-// В sendOrEdit игнорируем "message is not modified", чтобы не слать дубли при двойных кликах:
 func (h *BotHandler) sendOrEdit(c tele.Context, text string, opts ...interface{}) error {
 	if c.Callback() != nil {
 		err := c.Edit(text, opts...)
@@ -248,7 +309,6 @@ func (h *BotHandler) sendOrEdit(c tele.Context, text string, opts ...interface{}
 	return c.Send(text, opts...)
 }
 
-// sendMainMenu отправляет или обновляет главное меню в одном окне (inline-кнопки)
 func (h *BotHandler) sendMainMenu(c tele.Context, s *models.Student) error {
 	menu := &tele.ReplyMarkup{}
 	btnAttend := menu.Data("📅 Моя посещаемость", "nav_attend")
@@ -274,7 +334,6 @@ func (h *BotHandler) sendMainMenu(c tele.Context, s *models.Student) error {
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
-// HandleNavCallback переключает разделы главного меню внутри одного сообщения
 func (h *BotHandler) HandleNavCallback(c tele.Context) error {
 	unique := strings.TrimSpace(c.Callback().Unique)
 	_ = c.Respond()
@@ -300,7 +359,6 @@ func (h *BotHandler) HandleNavCallback(c tele.Context) error {
 	return nil
 }
 
-// HandleProfile открывает экран «👤 Мой профиль»
 func (h *BotHandler) HandleProfile(c tele.Context) error {
 	if c.Chat().Type != tele.ChatPrivate {
 		return nil
@@ -337,7 +395,7 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 			case "ill":
 				todayStatus = "🤒 На больничном"
 			case "partial":
-				todayStatus = fmt.Sprintf("🕒 Буду на парах: %s", att.AttendedPairs)
+				todayStatus = fmt.Sprintf("🕒 Буду на парах: %s", formatPairs(att.AttendedPairs))
 			}
 		} else if student.IsTrusted {
 			todayStatus = "✅ Автоподтверждено (надёжный)"
@@ -386,7 +444,6 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
-// HandleProfileCallback обрабатывает кнопки внутри профиля
 func (h *BotHandler) HandleProfileCallback(c tele.Context) error {
 	unique := strings.TrimSpace(c.Callback().Unique)
 	student, err := h.GetCachedStudent(c.Sender().ID)

@@ -94,12 +94,18 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			return h.sendOrEdit(c, "Ошибка загрузки списка группы.")
 		}
 
+		records, _ := database.GetAttendanceRange(h.DB, today, today)
+		attMap := make(map[int64]*models.Attendance, len(records))
+		for i := range records {
+			attMap[records[i].StudentID] = &records[i]
+		}
+
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("📊 **Сводка посещаемости на %s:**\n\n", formatDisplayDate(today)))
 
 		presentCount := 0
 		for i, s := range students {
-			att, _ := database.GetAttendance(h.DB, s.ID, today)
+			att := attMap[s.ID]
 			icon := "⏳"
 			note := "не отметился"
 
@@ -141,7 +147,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			} else {
 				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s\n", i+1, icon, escapeMD(s.FullName), selfBadge))
 			}
-
 		}
 		sb.WriteString(fmt.Sprintf("\nИтого на парах: **%d из %d**", presentCount, len(students)))
 
@@ -152,11 +157,18 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 	case "adm_manual_list":
 		_ = c.Respond()
 		students, _ := database.GetAllStudents(h.DB)
+
+		records, _ := database.GetAttendanceRange(h.DB, today, today)
+		attMap := make(map[int64]*models.Attendance, len(records))
+		for i := range records {
+			attMap[records[i].StudentID] = &records[i]
+		}
+
 		menu := &tele.ReplyMarkup{}
 		var rows []tele.Row
 
 		getStatusIcon := func(s models.Student) string {
-			att, _ := database.GetAttendance(h.DB, s.ID, today)
+			att := attMap[s.ID]
 			if att == nil {
 				if s.IsTrusted {
 					return "✅ "
@@ -307,10 +319,10 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			menu.Row(menu.Data("⬅️ Назад в панель", "adm_back", "")),
 		)
 		return h.sendOrEdit(c, "📈 **Управление баллами (Физика / История)**\nВыбери действие:", menu, tele.ModeMarkdown)
+
 	case "adm_weekly_report":
 		_ = c.Respond()
 		now := nowMSK()
-		// Находим понедельник текущей недели
 		offset := (int(now.Weekday()) + 6) % 7
 		monday := now.AddDate(0, 0, -offset)
 		saturday := monday.AddDate(0, 0, 5)
@@ -321,7 +333,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		students, _ := database.GetAllStudents(h.DB)
 		records, _ := database.GetAttendanceRange(h.DB, startStr, endStr)
 
-		// Индексируем отметки: studentID -> lessonDate -> status
 		attMap := make(map[int64]map[string]string)
 		for _, r := range records {
 			if attMap[r.StudentID] == nil {
@@ -330,7 +341,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			attMap[r.StudentID][r.LessonDate] = r.Status
 		}
 
-		// Считаем прошедшие учебные дни этой недели по графику группы (study_weekdays)
 		studyWeekdays, _ := database.GetSetting(h.DB, "study_weekdays")
 		if studyWeekdays == "" {
 			studyWeekdays = "1,2,3,4,5,6"
@@ -402,7 +412,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			_ = c.Respond(&tele.CallbackResponse{Text: "🏖 Режим каникул/сессии включён!"})
 		}
 		return h.renderScheduleMenu(c)
-
 	}
 
 	return c.Respond()

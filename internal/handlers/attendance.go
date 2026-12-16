@@ -141,9 +141,10 @@ func (h *BotHandler) renderAttendanceCard(c tele.Context, date string) error {
 	)
 	menu.Inline(rows...)
 
-	dateHeader := fmt.Sprintf("📅 **Посещаемость на %s**", date)
+	dateDisplay := formatDisplayDate(date)
+	dateHeader := fmt.Sprintf("📅 **Посещаемость на %s**", dateDisplay)
 	if date == todayMSK() {
-		dateHeader = fmt.Sprintf("📅 **Посещаемость на сегодня (%s)**", date)
+		dateHeader = fmt.Sprintf("📅 **Посещаемость на сегодня (%s)**", dateDisplay)
 	}
 
 	text := fmt.Sprintf("%s\nСтудент: **%s**\nТекущий статус: **%s**\n\nВыбери свой статус на этот день:", dateHeader, escapeMD(student.FullName), statusText)
