@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -181,6 +182,8 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 		if err := database.SetAttendance(h.DB, student.ID, date, status, pairs, "self"); err != nil {
 			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сохранения"})
 		}
+		log.Printf("[ATTENDANCE] %s -> %s (%s)", student.FullName, status, date) // <-- ДОБАВИТЬ
+
 		h.RefreshQueuesForDate(c.Bot(), date)
 		_ = c.Respond(&tele.CallbackResponse{Text: "Статус сохранён!"})
 		return h.renderAttendanceCard(c, date, true)
@@ -278,6 +281,8 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 		if err := database.SetAttendance(h.DB, student.ID, date, "partial", pairs, "self"); err != nil {
 			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сохранения"})
 		}
+		log.Printf("[ATTENDANCE] %s -> partial [%s] (%s)", student.FullName, pairs, date) // <-- ДОБАВИТЬ
+
 		h.RefreshQueuesForDate(c.Bot(), date)
 		_ = c.Respond(&tele.CallbackResponse{Text: "Время сохранено!"})
 		return h.renderAttendanceCard(c, date, true)
@@ -286,6 +291,8 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 		if err := database.DeleteAttendance(h.DB, student.ID, data); err != nil {
 			return c.Respond(&tele.CallbackResponse{Text: "Ошибка сброса отметки"})
 		}
+		log.Printf("[ATTENDANCE] %s -> сбросил отметку (%s)", student.FullName, data) // <-- ДОБАВИТЬ
+
 		h.RefreshQueuesForDate(c.Bot(), data)
 		_ = c.Respond(&tele.CallbackResponse{Text: "🔄 Отметка сброшена!"})
 		return h.renderAttendanceCard(c, data, true)
