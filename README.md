@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="https://img.shields.io/badge/Go-1.23+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go Version" />
+<img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go Version" />
 <img src="https://img.shields.io/github/v/tag/ILYICH-140/group-bot?label=release&color=blue" alt="Release" />
 <img src="https://img.shields.io/github/license/ILYICH-140/group-bot?color=green" alt="License" />
 <img src="https://img.shields.io/badge/Docker-ready-2496ED?style=flat&logo=docker&logoColor=white" alt="Docker" />
@@ -28,9 +28,10 @@ Telegram-бот для автоматизации повседневных пр�
 
 ## 🛠 Архитектура и стек
 
-* **Язык и фреймворк:** Go 1.23+, `gopkg.in/telebot.v3`
+* **Язык и фреймворк:** Go 1.27+, `gopkg.in/telebot.v3`
 * **База данных:** Облачный **Turso (libSQL)** с локальным fallback на SQLite (`modernc.org/sqlite`), транзакционный сидинг.
-* **Инфраструктура (24/7):** Multi-stage **Docker** (`Europe/Moscow`), автодеплой из GitHub на **Render**, healthcheck-эндпоинт + внешний мониторинг.
+* **Инфраструктура (24/7):** Multi-stage **Docker** (`Europe/Moscow`, запуск от non-root пользователя), автодеплой из GitHub на **Render**, healthcheck-эндпоинт + внешний мониторинг.
+* **Тесты:** `go test ./...` — юнит-тесты чистых функций (экранирование имён, форматирование пар/времени, логика присутствия).
 
 ## ⚙️ Локальный запуск
 
@@ -51,6 +52,6 @@ Telegram-бот для автоматизации повседневных пр�
 
 ## 📝 Актуальная версия
 
-* **[v1.3.1] (2026-12-16):** Гибкий график учёбы и читаемые логи — настройка учебных дней недели (`Пн–Вс`), тумблер «Каникулы / Сессия» для паузы утренней рассылки и человекочитаемые логи действий в Render.
+* **[v1.3.2] (2026-12-16):** Релиз стабильности — защита от падения бота при кликах по удалённой очереди, экранирование спецсимволов в именах, единая таймзона МСК, защита утренней рассылки от дублей при рестарте, возвращён «Отчёт за неделю», добавлены юнит-тесты.
 
 * Полная история всех релизов доступна в файле **[CHANGELOG.md](./CHANGELOG.md)**.
