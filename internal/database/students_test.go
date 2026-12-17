@@ -171,37 +171,59 @@ func TestStudentMutations(t *testing.T) {
 	}
 }
 
-func TestRecordTrustedViolationAndResetStrikes(t *testing.T) {
+func TestAddRemoveStrikeAndReset(t *testing.T) {
 	db := setupTestDB(t)
 	id := insertTestStudent(t, db, 1001, "Иванов")
-	if _, err := db.Exec(`UPDATE students SET is_trusted=1, warned_once=0, strikes=0 WHERE id=?`, id); err != nil {
+
+	// обычному студенту страйк не выписывается
+	if strikes, revoked, err := AddStrike(db, id); err != nil || strikes != 0 || revoked {
+		t.Fatalf("non-trusted AddStrike: strikes=%d revoked=%v err=%v", strikes, revoked, err)
+	}
+
+	if _, err := db.Exec(`UPDATE students SET is_trusted=1, strikes=0 WHERE id=?`, id); err != nil {
 		t.Fatal(err)
 	}
 
-	action, strikes, err := RecordTrustedViolation(db, id)
-	if err != nil || action != "warn" || strikes != 0 {
-		t.Fatalf("first violation: action=%q strikes=%d err=%v", action, strikes, err)
+	// первый страйк — сразу 1, без предупреждения
+	strikes, revoked, err := AddStrike(db, id)
+	if err != nil || strikes != 1 || revoked {
+		t.Fatalf("first strike: strikes=%d revoked=%v err=%v", strikes, revoked, err)
 	}
 	st, _ := GetStudentByTelegramID(db, 1001)
-	if !st.WarnedOnce || st.Strikes != 0 || st.LastViolationAt == "" {
-		t.Fatalf("after warn: %+v", st)
+	if !st.IsTrusted || st.Strikes != 1 || st.LastViolationAt == "" {
+		t.Fatalf("after first strike: %+v", st)
 	}
 
-	action, strikes, err = RecordTrustedViolation(db, id)
-	if err != nil || action != "strike" || strikes != 1 {
-		t.Fatalf("second violation: action=%q strikes=%d err=%v", action, strikes, err)
+	strikes, revoked, err = AddStrike(db, id)
+	if err != nil || strikes != 2 || revoked {
+		t.Fatalf("second strike: strikes=%d revoked=%v err=%v", strikes, revoked, err)
 	}
-	action, strikes, err = RecordTrustedViolation(db, id)
-	if err != nil || action != "strike" || strikes != 2 {
-		t.Fatalf("third violation: action=%q strikes=%d err=%v", action, strikes, err)
-	}
-	action, strikes, err = RecordTrustedViolation(db, id)
-	if err != nil || action != "revoked" || strikes != 3 {
-		t.Fatalf("revoke: action=%q strikes=%d err=%v", action, strikes, err)
+
+	strikes, revoked, err = AddStrike(db, id)
+	if err != nil || strikes != 3 || !revoked {
+		t.Fatalf("third strike: strikes=%d revoked=%v err=%v", strikes, revoked, err)
 	}
 	st, _ = GetStudentByTelegramID(db, 1001)
-	if st.IsTrusted || st.Strikes != 0 || !st.WarnedOnce || st.LastViolationAt != "" {
+	if st.IsTrusted || st.Strikes != 0 || st.LastViolationAt != "" {
 		t.Fatalf("after revoke: %+v", st)
+	}
+
+	// снятие страйков
+	if _, err := db.Exec(`UPDATE students SET is_trusted=1, strikes=2 WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if strikes, err := RemoveStrike(db, id); err != nil || strikes != 1 {
+		t.Fatalf("RemoveStrike 2->1: strikes=%d err=%v", strikes, err)
+	}
+	if strikes, err := RemoveStrike(db, id); err != nil || strikes != 0 {
+		t.Fatalf("RemoveStrike 1->0: strikes=%d err=%v", strikes, err)
+	}
+	st, _ = GetStudentByTelegramID(db, 1001)
+	if st.Strikes != 0 || st.LastViolationAt != "" {
+		t.Fatalf("after remove: %+v", st)
+	}
+	if strikes, err := RemoveStrike(db, id); err != nil || strikes != 0 {
+		t.Fatalf("RemoveStrike at 0: strikes=%d err=%v", strikes, err)
 	}
 
 	// ResetExpiredStrikes

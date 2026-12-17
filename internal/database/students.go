@@ -76,7 +76,6 @@ func ToggleTrusted(db *sql.DB, studentID int64) error {
 	return err
 }
 
-// AddSubjectAnswer изменяет балл по предмету ("physics" или "history") на delta (+1 или -1)
 func AddSubjectAnswer(db *sql.DB, studentID int64, subject string, delta int) error {
 	col := "history_answers"
 	if subject == "physics" {
@@ -87,7 +86,6 @@ func AddSubjectAnswer(db *sql.DB, studentID int64, subject string, delta int) er
 	return err
 }
 
-// ResetSubjectAnswers обнуляет счётчики всей группы при переходе к новой теме
 func ResetSubjectAnswers(db *sql.DB, subject string) error {
 	col := "history_answers"
 	if subject == "physics" {
@@ -97,55 +95,65 @@ func ResetSubjectAnswers(db *sql.DB, subject string) error {
 	return err
 }
 
-// CreateStudent добавляет нового студента в базу
 func CreateStudent(db *sql.DB, tgID int64, fullName string, role string) error {
 	query := `INSERT OR IGNORE INTO students (telegram_id, full_name, role) VALUES (?, ?, ?)`
 	_, err := db.Exec(query, tgID, fullName, role)
 	return err
 }
 
-// ToggleIll включает или выключает длительный режим больничного
 func ToggleIll(db *sql.DB, studentID int64) error {
 	_, err := db.Exec(`UPDATE students SET is_ill = NOT is_ill WHERE id = ?`, studentID)
 	return err
 }
 
-// ToggleRemind включает или выключает утреннюю напоминалку в 08:00
 func ToggleRemind(db *sql.DB, studentID int64) error {
 	_, err := db.Exec(`UPDATE students SET remind_enabled = NOT remind_enabled WHERE id = ?`, studentID)
 	return err
 }
 
-// RecordTrustedViolation фиксирует пропуск без отметки: 1-й раз в жизни — предупреждение, далее 1..3 страйка и снятие статуса
-func RecordTrustedViolation(db *sql.DB, studentID int64) (action string, strikes int, err error) {
-	var warnedOnce bool
+// AddStrike выписывает страйк надёжному студенту (без первого предупреждения).
+// Возвращает новое количество страйков и флаг снятия статуса при 3-м страйке.
+func AddStrike(db *sql.DB, studentID int64) (strikes int, revoked bool, err error) {
+	var isTrusted bool
 	var curStrikes int
-	err = db.QueryRow(`SELECT warned_once, strikes FROM students WHERE id = ?`, studentID).Scan(&warnedOnce, &curStrikes)
+	err = db.QueryRow(`SELECT is_trusted, strikes FROM students WHERE id = ?`, studentID).Scan(&isTrusted, &curStrikes)
 	if err != nil {
-		return "", 0, err
+		return 0, false, err
+	}
+	if !isTrusted {
+		return curStrikes, false, nil
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-
-	// 1-е нарушение в жизни: устное предупреждение без страйка
-	if !warnedOnce {
-		_, err = db.Exec(`UPDATE students SET warned_once = 1, last_violation_at = ? WHERE id = ?`, nowStr, studentID)
-		return "warn", 0, err
-	}
-
-	// Последующие нарушения: +1 страйк
 	newStrikes := curStrikes + 1
 	if newStrikes >= 3 {
-		// 3-й страйк: снимаем статус "Надёжный" и обнуляем только страйки (warned_once остаётся 1 навсегда)
 		_, err = db.Exec(`UPDATE students SET is_trusted = 0, strikes = 0, last_violation_at = '' WHERE id = ?`, studentID)
-		return "revoked", 3, err
+		return 3, true, err
 	}
-
 	_, err = db.Exec(`UPDATE students SET strikes = ?, last_violation_at = ? WHERE id = ?`, newStrikes, nowStr, studentID)
-	return "strike", newStrikes, err
+	return newStrikes, false, err
 }
 
-// ResetExpiredStrikes обнуляет страйки, если прошло >= 14 дней с последнего нарушения (пожизненное предупреждение сохраняется)
+// RemoveStrike снимает один страйк (если он есть).
+func RemoveStrike(db *sql.DB, studentID int64) (strikes int, err error) {
+	var curStrikes int
+	err = db.QueryRow(`SELECT strikes FROM students WHERE id = ?`, studentID).Scan(&curStrikes)
+	if err != nil {
+		return 0, err
+	}
+	if curStrikes <= 0 {
+		return 0, nil
+	}
+	newStrikes := curStrikes - 1
+	if newStrikes == 0 {
+		_, err = db.Exec(`UPDATE students SET strikes = 0, last_violation_at = '' WHERE id = ?`, studentID)
+	} else {
+		_, err = db.Exec(`UPDATE students SET strikes = ? WHERE id = ?`, newStrikes, studentID)
+	}
+	return newStrikes, err
+}
+
+// ResetExpiredStrikes обнуляет страйки, если прошло >= 14 дней с последнего нарушения.
 func ResetExpiredStrikes(db *sql.DB) error {
 	cutoff := time.Now().UTC().AddDate(0, 0, -14).Format(time.RFC3339)
 	_, err := db.Exec(`
@@ -156,7 +164,6 @@ func ResetExpiredStrikes(db *sql.DB) error {
 	return err
 }
 
-// UpdateLastMorningMsg сохраняет ID последнего утреннего сообщения для тихого редактирования
 func UpdateLastMorningMsg(db *sql.DB, studentID int64, msgID int) error {
 	_, err := db.Exec(`UPDATE students SET last_morning_msg = ? WHERE id = ?`, msgID, studentID)
 	return err
