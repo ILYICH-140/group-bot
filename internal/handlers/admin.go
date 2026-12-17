@@ -14,7 +14,7 @@ import (
 func (h *BotHandler) HandleAdminMenu(c tele.Context) error {
 	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil || student.Role != "admin" {
-		return nil // Игнорируем, если нажал не админ
+		return nil
 	}
 
 	return h.renderAdminMenu(c)
@@ -31,12 +31,14 @@ func (h *BotHandler) renderAdminMenu(c tele.Context) error {
 	btnTrusted := menu.Data("🟢 Надёжные люди", "adm_trust_list", "")
 	btnSchedule := menu.Data("🗓 График учёбы / Каникулы", "adm_schedule_menu", "")
 	btnWeekly := menu.Data("📉 Отчёт за неделю", "adm_weekly_report", "")
+	btnStrikes := menu.Data("⚠️ Страйки", "adm_strikes_list", "")
 
 	menu.Inline(
 		menu.Row(btnSummary, btnManual),
 		menu.Row(btnNewQueue, btnManageQ),
 		menu.Row(btnRatings, btnTrusted),
 		menu.Row(btnSchedule, btnWeekly),
+		menu.Row(btnStrikes),
 		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
 
@@ -44,7 +46,6 @@ func (h *BotHandler) renderAdminMenu(c tele.Context) error {
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
-// HandleAdminCallback обрабатывает нажатия внутри панели старосты
 func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil || student.Role != "admin" {
@@ -107,29 +108,28 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		for i, s := range students {
 			att := attMap[s.ID]
 			icon := "⏳"
-			note := "не отметился"
 
 			if s.IsTrusted && att == nil {
 				icon = "✅"
-				note = ""
 				presentCount++
 			} else if att != nil {
 				switch att.Status {
 				case "present":
 					icon = "✅"
-					note = ""
 					presentCount++
 				case "partial":
 					icon = "🌗"
-					note = formatPairs(att.AttendedPairs)
 					presentCount++
 				case "absent":
 					icon = "❌"
-					note = "отсутствует"
 				case "ill":
 					icon = "🤒"
-					note = "больничный"
 				}
+			}
+
+			extra := ""
+			if att != nil && att.Status == "partial" {
+				extra = fmt.Sprintf(" (%s)", formatPairs(att.AttendedPairs))
 			}
 
 			selfBadge := ""
@@ -142,11 +142,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 				}
 			}
 
-			if note != "" {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s — %s\n", i+1, icon, escapeMD(s.FullName), selfBadge, note))
-			} else {
-				sb.WriteString(fmt.Sprintf("%d. %s **%s**%s\n", i+1, icon, escapeMD(s.FullName), selfBadge))
-			}
+			sb.WriteString(fmt.Sprintf("%d. %s **%s**%s%s\n", i+1, icon, escapeMD(s.FullName), selfBadge, extra))
 		}
 		sb.WriteString(fmt.Sprintf("\nИтого на парах: **%d из %d**", presentCount, len(students)))
 
@@ -261,36 +257,57 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 				pairs = "all"
 			}
 
-			prevAtt, _ := database.GetAttendance(h.DB, targetID, today)
 			_ = database.SetAttendance(h.DB, targetID, today, status, pairs, "admin")
 			h.RefreshQueuesForDate(c.Bot(), today)
-
-			if status == "absent" && prevAtt == nil {
-				students, _ := database.GetAllStudents(h.DB)
-				for _, st := range students {
-					if st.ID == targetID && st.IsTrusted {
-						action, strikes, err := database.RecordTrustedViolation(h.DB, targetID)
-						if err == nil {
-							h.ReloadStudentsCache()
-							recipient := &tele.User{ID: st.TelegramID}
-							switch action {
-							case "warn":
-								_, _ = c.Bot().Send(recipient, "⚠️ **Напоминание по статусу «Надёжный»:**\nСегодня ты отсутствовал на парах и не отметил пропуск заранее. На первый раз это просто предупреждение без страйка — в следующий раз при пропуске начнутся страйки (максимум 3).", tele.ModeMarkdown)
-							case "strike":
-								_, _ = c.Bot().Send(recipient, fmt.Sprintf("⚠️ **Страйк (%d/3) по статусу «Надёжный»:**\nЗафиксирован пропуск без предварительной отметки. При получении 3 страйков статус «Надёжный» отключится автоматически. (Сброс через 14 дней без нарушений).", strikes), tele.ModeMarkdown)
-							case "revoked":
-								_, _ = c.Bot().Send(recipient, "🚫 **Статус «Надёжный студент» снят (3/3 страйков).**\nТеперь тебе снова нужно отмечаться на пары самостоятельно в боте.", tele.ModeMarkdown)
-							}
-						}
-						break
-					}
-				}
-			}
 		}
 
 		_ = c.Respond(&tele.CallbackResponse{Text: "Статус обновлён!"})
 		c.Callback().Unique = "adm_manual_list"
 		return h.HandleAdminCallback(c)
+
+	case "adm_strikes_list":
+		_ = c.Respond()
+		return h.renderStrikesList(c)
+
+	case "adm_strikes_add":
+		var targetID int64
+		fmt.Sscanf(data, "%d", &targetID)
+
+		strikes, revoked, err := database.AddStrike(h.DB, targetID)
+		if err == nil {
+			h.ReloadStudentsCache()
+
+			students, _ := database.GetAllStudents(h.DB)
+			var tgID int64
+			for _, st := range students {
+				if st.ID == targetID {
+					tgID = st.TelegramID
+					break
+				}
+			}
+
+			if tgID != 0 {
+				recipient := &tele.User{ID: tgID}
+				if revoked {
+					_, _ = c.Bot().Send(recipient, "🚫 **Статус «Надёжный студент» снят (3/3 страйков).**\nТеперь тебе снова нужно отмечаться на пары самостоятельно в боте.", tele.ModeMarkdown)
+				} else if strikes > 0 {
+					_, _ = c.Bot().Send(recipient, fmt.Sprintf("⚠️ **Страйк (%d/3) по статусу «Надёжный»:**\nЗафиксирован пропуск без предварительной отметки. При получении 3 страйков статус «Надёжный» отключится автоматически. (Сброс через 14 дней без нарушений).", strikes), tele.ModeMarkdown)
+				}
+			}
+		}
+
+		_ = c.Respond(&tele.CallbackResponse{Text: "Страйк выписан"})
+		return h.renderStrikesList(c)
+
+	case "adm_strikes_remove":
+		var targetID int64
+		fmt.Sscanf(data, "%d", &targetID)
+
+		_, _ = database.RemoveStrike(h.DB, targetID)
+		h.ReloadStudentsCache()
+
+		_ = c.Respond(&tele.CallbackResponse{Text: "Страйк снят"})
+		return h.renderStrikesList(c)
 
 	case "adm_trust_list":
 		_ = c.Respond()
@@ -412,9 +429,40 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			_ = c.Respond(&tele.CallbackResponse{Text: "🏖 Режим каникул/сессии включён!"})
 		}
 		return h.renderScheduleMenu(c)
+	case "adm_strikes_noop":
+		return c.Respond()
 	}
 
 	return c.Respond()
+}
+
+func (h *BotHandler) renderStrikesList(c tele.Context) error {
+	students, _ := database.GetAllStudents(h.DB)
+	menu := &tele.ReplyMarkup{}
+	var rows []tele.Row
+
+	for _, s := range students {
+		label := fmt.Sprintf("%s (%d)", s.FullName, s.Strikes)
+		if !s.IsTrusted && s.Strikes == 0 {
+			// обычный студент без страйков — всё равно показываем, но без +1
+		}
+		if s.IsTrusted {
+			rows = append(rows, menu.Row(
+				menu.Data(label, "adm_strikes_noop", ""),
+				menu.Data("+1", "adm_strikes_add", fmt.Sprintf("%d", s.ID)),
+				menu.Data("-1", "adm_strikes_remove", fmt.Sprintf("%d", s.ID)),
+			))
+		} else {
+			rows = append(rows, menu.Row(
+				menu.Data(label, "adm_strikes_noop", ""),
+				menu.Data("-1", "adm_strikes_remove", fmt.Sprintf("%d", s.ID)),
+			))
+		}
+	}
+	rows = append(rows, menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")))
+	menu.Inline(rows...)
+
+	return h.sendOrEdit(c, "⚠️ **Страйки**\n+1 — выписать страйк (только для надёжных), −1 — снять один страйк:", menu, tele.ModeMarkdown)
 }
 
 func (h *BotHandler) renderTrustedList(c tele.Context) error {

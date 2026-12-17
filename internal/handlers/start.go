@@ -374,8 +374,6 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 		statusNote := ""
 		if student.Strikes > 0 {
 			statusNote = fmt.Sprintf("\n⚠️ _Активные страйки: %d/3 (сброс через 14 дней без пропусков)_", student.Strikes)
-		} else if student.WarnedOnce {
-			statusNote = "\n⚠️ _Первое предупреждение уже использовано (0/3 страйков)_"
 		}
 		trustText = "⭐ **Надёжный студент**\n_Если не отметишься с утра, бот автоматически засчитает присутствие на всех парах. Отмечайся только при пропусках._" + statusNote
 	}
