@@ -12,7 +12,6 @@ import (
 	tele "gopkg.in/telebot.v3"
 )
 
-// Стандартное расписание звонков МИРЭА
 var pairTimes = map[string]string{
 	"1": "09:00–10:30",
 	"2": "10:40–12:10",
@@ -22,7 +21,6 @@ var pairTimes = map[string]string{
 	"6": "18:00–19:30",
 }
 
-// formatPairs превращает строку "1,3" в единый диапазон времени от начала первой до конца последней пары ("09:00–14:10")
 func formatPairs(pairsStr string) string {
 	if pairsStr == "" {
 		return "не выбрано"
@@ -51,7 +49,6 @@ func formatPairs(pairsStr string) string {
 	return firstRange
 }
 
-// formatDisplayDate превращает "2026-12-13" в формат "13.12.2026"
 func formatDisplayDate(dbDate string) string {
 	t, err := time.Parse("2006-01-02", dbDate)
 	if err != nil {
@@ -60,7 +57,6 @@ func formatDisplayDate(dbDate string) string {
 	return t.Format("02.01.2006")
 }
 
-// formatElapsed форматирует прошедшее время с RFC3339 таймстампа ("15m", "1h 20m", "2d")
 func formatElapsed(isoTime string) string {
 	if isoTime == "" {
 		return ""
@@ -87,13 +83,11 @@ func formatElapsed(isoTime string) string {
 	return fmt.Sprintf("%dd", int(d.Hours())/24)
 }
 
-// HandleAttendanceMenu открывается при нажатии на кнопку "📅 Моя посещаемость"
 func (h *BotHandler) HandleAttendanceMenu(c tele.Context) error {
 	today := todayMSK()
 	return h.renderAttendanceCard(c, today)
 }
 
-// renderAttendanceCard строит текст и inline-клавиатуру строго на сегодняшний день
 func (h *BotHandler) renderAttendanceCard(c tele.Context, date string) error {
 	student, err := h.GetCachedStudent(c.Sender().ID)
 	if err != nil || student == nil {
@@ -110,7 +104,7 @@ func (h *BotHandler) renderAttendanceCard(c tele.Context, date string) error {
 		case "present":
 			statusText = "✅ Присутствую (весь день)"
 		case "partial":
-			statusText = fmt.Sprintf("🌗 Частично (буду: %s)", formatPairs(att.AttendedPairs))
+			statusText = fmt.Sprintf("🌗 Частично (буду: %s)", formatPairsList(att.AttendedPairs))
 		case "absent":
 			statusText = "❌ Отсутствую"
 		case "ill":
@@ -152,7 +146,6 @@ func (h *BotHandler) renderAttendanceCard(c tele.Context, date string) error {
 	return h.sendOrEdit(c, text, menu, tele.ModeMarkdown)
 }
 
-// HandleAttendanceCallback обрабатывает нажатия на inline-кнопки посещаемости
 func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 	unique := strings.TrimSpace(c.Callback().Unique)
 	data := strings.TrimSpace(c.Callback().Data)
@@ -294,7 +287,6 @@ func (h *BotHandler) HandleAttendanceCallback(c tele.Context) error {
 		h.RefreshQueuesForDate(c.Bot(), data)
 		_ = c.Respond(&tele.CallbackResponse{Text: "🔄 Отметка сброшена!"})
 		return h.renderAttendanceCard(c, data)
-
 	}
 
 	return c.Respond()
