@@ -43,10 +43,10 @@ func (h *BotHandler) HandleQueuesMenu(c tele.Context) error {
 	if err != nil || student == nil {
 		return nil
 	}
-	return h.renderQueuesList(c, student)
+	return h.renderQueuesList(c, student, false)
 }
 
-func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student) error {
+func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student, fromAdmin bool) error {
 	queues, err := database.GetRecentQueues(h.DB)
 	if err != nil {
 		return c.Send("Ошибка загрузки очередей.")
@@ -66,10 +66,13 @@ func (h *BotHandler) renderQueuesList(c tele.Context, student *models.Student) e
 		rows = append(rows, menu.Row(menu.Data(label, "q_view", fmt.Sprintf("%d", q.ID))))
 	}
 
-	if student.Role == "admin" {
-		rows = append(rows, menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")))
+	backLabel := "⬅️ В главное меню"
+	backUnique := "nav_main"
+	if fromAdmin && student.Role == "admin" {
+		backLabel = "⬅️ В панель старосты"
+		backUnique = "adm_back"
 	}
-	rows = append(rows, menu.Row(menu.Data("⬅️ В главное меню", "nav_main")))
+	rows = append(rows, menu.Row(menu.Data(backLabel, backUnique, "")))
 
 	menu.Inline(rows...)
 	text := "📋 **Очереди на сдачу**\nВыбери очередь для просмотра или управления:"
@@ -101,7 +104,6 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 	if err != nil {
 		return c.Respond(&tele.CallbackResponse{Text: "Ошибка БД"})
 	}
-	// Если пользователя нет в базе, но он нажал кнопку внутри группового чата — регистрируем его автоматически!
 	if student == nil && h.AllowGuests && c.Chat().Type != tele.ChatPrivate {
 		name := strings.TrimSpace(c.Sender().FirstName + " " + c.Sender().LastName)
 		if name == "" {
@@ -117,7 +119,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 	switch unique {
 	case "q_list":
 		_ = c.Respond()
-		return h.renderQueuesList(c, student)
+		return h.renderQueuesList(c, student, data == "admin")
 
 	case "q_join":
 		qID, _ := strconv.ParseInt(data, 10, 64)
@@ -182,7 +184,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 			d := now.AddDate(0, 0, i)
 			rows = append(rows, menu.Row(menu.Data(d.Format("02.01.2006"), "q_new_date", d.Format("2006-01-02"))))
 		}
-		rows = append(rows, menu.Row(menu.Data("⬅️ Отмена", "q_list", "")))
+		rows = append(rows, menu.Row(menu.Data("⬅️ Отмена", "adm_back", "")))
 		menu.Inline(rows...)
 		return h.sendOrEdit(c, "📅 **Создание очереди (Шаг 1/4)**\nВыбери дату проведения пары:", menu, tele.ModeMarkdown)
 
@@ -201,6 +203,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 				menu.Data(pairTimes[n2], "q_new_pair", data+"|"+n2),
 			))
 		}
+		rows = append(rows, menu.Row(menu.Data("⬅️ Отмена", "adm_back", "")))
 		menu.Inline(rows...)
 		return h.sendOrEdit(c, "⏰ **Создание очереди (Шаг 2/4)**\nВыбери время проведения пары:", menu, tele.ModeMarkdown)
 
@@ -210,7 +213,6 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 		_ = c.Respond()
 
-		// data = "lessonDate|pairNum"
 		parts := strings.SplitN(data, "|", 2)
 		lessonDate := todayMSK()
 		if len(parts) > 0 && parts[0] != "" {
@@ -235,7 +237,6 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 
 		var timeBtns []tele.Btn
 		for _, hm := range []string{"19:00", "20:00", "21:00"} {
-			// Для сегодняшней даты не показываем уже прошедшее время
 			if lessonDate == todayMSK() {
 				hhmm := strings.Split(hm, ":")
 				var hh, mm int
@@ -257,7 +258,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 
 		rows = append(rows, menu.Row(menu.Data("⌨️ Своё время (ЧЧ:ММ)", "q_new_open", baseMeta+"|custom")))
-		rows = append(rows, menu.Row(menu.Data("⬅️ Отмена", "q_list", "")))
+		rows = append(rows, menu.Row(menu.Data("⬅️ Отмена", "adm_back", "")))
 		menu.Inline(rows...)
 
 		return h.sendOrEdit(c, "⏳ **Создание очереди (Шаг 3/4)**\nКогда открыть запись для студентов?", menu, tele.ModeMarkdown)
@@ -268,7 +269,6 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 		_ = c.Respond()
 		parts := strings.Split(data, "|")
-		// parts: [lessonDate, pairNum, openMode]
 		if len(parts) < 3 {
 			return c.Respond()
 		}
@@ -329,7 +329,7 @@ func (h *BotHandler) handleQueueCallbackSafe(c tele.Context) error {
 		}
 		_ = database.DeleteQueue(h.DB, qID)
 		_ = c.Respond(&tele.CallbackResponse{Text: "🗑 Очередь удалена!"})
-		return h.renderQueuesList(c, student)
+		return h.renderQueuesList(c, student, true)
 
 	case "q_members":
 		if student.Role != "admin" {
@@ -395,7 +395,7 @@ func (h *BotHandler) renderQueueManageCard(c tele.Context, student *models.Stude
 			menu.Row(menu.Data("👥 Участники", "q_members", qIDStr), menu.Data("🗑 Удалить очередь", "q_del", qIDStr)),
 		)
 	}
-	rows = append(rows, menu.Row(menu.Data("⬅️ К списку очередей", "q_list", "")))
+	rows = append(rows, menu.Row(menu.Data("⬅️ К списку очередей", "q_list", "admin")))
 	menu.Inline(rows...)
 
 	return h.sendOrEdit(c, text, menu, tele.ModeHTML)
@@ -492,7 +492,6 @@ func (h *BotHandler) executeTopicQueueRefresh(b *tele.Bot, q *models.Queue) erro
 	return err
 }
 
-// RefreshQueuesForDate перерисовывает в топике все открытые очереди на указанную дату
 func (h *BotHandler) RefreshQueuesForDate(b *tele.Bot, date string) {
 	queues, err := database.GetOpenQueuesByDate(h.DB, date)
 	if err != nil {

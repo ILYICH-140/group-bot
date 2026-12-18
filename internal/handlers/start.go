@@ -78,8 +78,6 @@ func (h *BotHandler) ReloadStudentsCache() {
 	}
 }
 
-// GetCachedStudents возвращает отсортированный по имени список из памяти.
-// Если кэш пуст — подгружает из БД.
 func (h *BotHandler) GetCachedStudents() []models.Student {
 	h.mu.RLock()
 	if len(h.studentsList) > 0 {
@@ -159,7 +157,6 @@ func (h *BotHandler) getState(tgID int64) string {
 	return h.states[tgID]
 }
 
-// HandleStart обрабатывает команду /start
 func (h *BotHandler) HandleStart(c tele.Context) error {
 	if c.Chat().Type != tele.ChatPrivate {
 		return nil
@@ -174,8 +171,6 @@ func (h *BotHandler) HandleStart(c tele.Context) error {
 	if student == nil {
 		return c.Send("⛔️ Доступ закрыт. Твоего Telegram ID нет в списке группы.\nЕсли ты сменил аккаунт — напиши старосте.")
 	}
-	rmMenu := &tele.ReplyMarkup{RemoveKeyboard: true}
-	_ = c.Send("🧹 Убираю старую клавиатуру…", rmMenu)
 
 	return h.sendMainMenu(c, student)
 }
@@ -188,7 +183,6 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 	tgID := c.Sender().ID
 	state := h.getState(tgID)
 
-	// Если ждали ручной ввод времени открытия очереди (ЧЧ:ММ)
 	if strings.HasPrefix(state, "wait_queue_time:") {
 		timeText := strings.TrimSpace(c.Text())
 		entered, err := time.Parse("15:04", timeText)
@@ -224,7 +218,6 @@ func (h *BotHandler) HandleText(c tele.Context) error {
 		return c.Send("✍️ **Создание очереди (Шаг 4/4)**\nОтправь в чат **название предмета/очереди** (например: `АиСД защита праки`):", tele.ModeMarkdown)
 	}
 
-	// Если ждали название очереди
 	if strings.HasPrefix(state, "wait_queue_title:") {
 		title := strings.TrimSpace(c.Text())
 		if len([]rune(title)) < 2 {
@@ -393,7 +386,7 @@ func (h *BotHandler) HandleProfile(c tele.Context) error {
 			case "ill":
 				todayStatus = "🤒 На больничном"
 			case "partial":
-				todayStatus = fmt.Sprintf("🕒 Буду на парах: %s", formatPairs(att.AttendedPairs))
+				todayStatus = fmt.Sprintf("🕒 Буду на парах: %s", formatPairsList(att.AttendedPairs))
 			}
 		} else if student.IsTrusted {
 			todayStatus = "✅ Автоподтверждено (надёжный)"

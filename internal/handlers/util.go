@@ -1,12 +1,11 @@
 package handlers
 
 import (
+	"sort"
 	"strings"
 	"time"
 )
 
-// mskLoc — часовой пояс Europe/Moscow с безопасным fallback на фиксированный UTC+3,
-// чтобы даты бота не «езжали» на серверах с другой таймзоной (например, UTC на Render).
 var mskLoc = func() *time.Location {
 	loc, err := time.LoadLocation("Europe/Moscow")
 	if err != nil {
@@ -15,18 +14,14 @@ var mskLoc = func() *time.Location {
 	return loc
 }()
 
-// nowMSK — единая точка правды для «сейчас»: все даты бота считаются по Москве.
 func nowMSK() time.Time {
 	return time.Now().In(mskLoc)
 }
 
-// todayMSK — сегодняшняя дата в формате БД (YYYY-MM-DD) по Москве.
 func todayMSK() string {
 	return nowMSK().Format("2006-01-02")
 }
 
-// mdEscaper экранирует спецсимволы legacy-Markdown Telegram (* _ ` [ и \),
-// чтобы имена студентов с такими символами не ломали разметку сообщений.
 var mdEscaper = strings.NewReplacer(
 	`\`, `\\`,
 	"*", `\*`,
@@ -35,12 +30,10 @@ var mdEscaper = strings.NewReplacer(
 	"[", `\[`,
 )
 
-// escapeMD делает имя/название безопасными для вставки в Markdown-текст.
 func escapeMD(s string) string {
 	return mdEscaper.Replace(s)
 }
 
-// weekdayNames — короткие русские названия дней недели (time.Format умеет только английские).
 var weekdayNames = map[time.Weekday]string{
 	time.Sunday:    "Вс",
 	time.Monday:    "Пн",
@@ -51,7 +44,30 @@ var weekdayNames = map[time.Weekday]string{
 	time.Saturday:  "Сб",
 }
 
-// formatWeekday возвращает дату вида "16.12.2026 (Ср)".
 func formatWeekday(t time.Time) string {
 	return t.Format("02.01.2006") + " (" + weekdayNames[t.Weekday()] + ")"
+}
+
+// formatPairsList превращает "1,3" в "09:00–10:30, 12:40–14:10" (точные пары, без диапазона).
+func formatPairsList(pairsStr string) string {
+	if pairsStr == "" {
+		return "не выбрано"
+	}
+	parts := strings.Split(pairsStr, ",")
+	var valid []string
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if _, ok := pairTimes[p]; ok {
+			valid = append(valid, p)
+		}
+	}
+	if len(valid) == 0 {
+		return "не выбрано"
+	}
+	sort.Strings(valid)
+	out := make([]string, 0, len(valid))
+	for _, p := range valid {
+		out = append(out, pairTimes[p])
+	}
+	return strings.Join(out, ", ")
 }

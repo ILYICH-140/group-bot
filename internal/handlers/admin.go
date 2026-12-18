@@ -26,19 +26,17 @@ func (h *BotHandler) renderAdminMenu(c tele.Context) error {
 	btnSummary := menu.Data("📊 Сводка на сегодня", "adm_summary", "")
 	btnManual := menu.Data("✍️ Отметить группу", "adm_manual_list", "")
 	btnNewQueue := menu.Data("➕ Создать очередь", "q_new_start", "")
-	btnManageQ := menu.Data("⚙️ Управление очередями", "q_list", "")
+	btnManageQ := menu.Data("⚙️ Управление очередями", "q_list", "admin")
 	btnRatings := menu.Data("📈 Баллы (Физ/Ист)", "adm_rate_pick", "")
 	btnTrusted := menu.Data("🟢 Надёжные люди", "adm_trust_list", "")
 	btnSchedule := menu.Data("🗓 График учёбы / Каникулы", "adm_schedule_menu", "")
-	btnWeekly := menu.Data("📉 Отчёт за неделю", "adm_weekly_report", "")
 	btnStrikes := menu.Data("⚠️ Страйки", "adm_strikes_list", "")
 
 	menu.Inline(
 		menu.Row(btnSummary, btnManual),
 		menu.Row(btnNewQueue, btnManageQ),
 		menu.Row(btnRatings, btnTrusted),
-		menu.Row(btnSchedule, btnWeekly),
-		menu.Row(btnStrikes),
+		menu.Row(btnSchedule, btnStrikes),
 		menu.Row(menu.Data("⬅️ В главное меню", "nav_main")),
 	)
 
@@ -90,8 +88,8 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 	case "adm_summary":
 		_ = c.Respond()
-		students, err := database.GetAllStudents(h.DB)
-		if err != nil {
+		students := h.GetCachedStudents()
+		if len(students) == 0 {
 			return h.sendOrEdit(c, "Ошибка загрузки списка группы.")
 		}
 
@@ -129,7 +127,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 			extra := ""
 			if att != nil && att.Status == "partial" {
-				extra = fmt.Sprintf(" (%s)", formatPairs(att.AttendedPairs))
+				extra = fmt.Sprintf(" (%s)", formatPairsList(att.AttendedPairs))
 			}
 
 			selfBadge := ""
@@ -152,7 +150,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 
 	case "adm_manual_list":
 		_ = c.Respond()
-		students, _ := database.GetAllStudents(h.DB)
+		students := h.GetCachedStudents()
 
 		records, _ := database.GetAttendanceRange(h.DB, today, today)
 		attMap := make(map[int64]*models.Attendance, len(records))
@@ -209,7 +207,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		trustBadge := ""
 		currentStatus := "⏳ Не отметился"
 
-		students, _ := database.GetAllStudents(h.DB)
+		students := h.GetCachedStudents()
 		for _, s := range students {
 			if s.ID == targetID {
 				targetName = s.FullName
@@ -226,7 +224,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			case "present":
 				currentStatus = "✅ Весь день"
 			case "partial":
-				currentStatus = fmt.Sprintf("🌗 Частично (%s)", formatPairs(att.AttendedPairs))
+				currentStatus = fmt.Sprintf("🌗 Частично (%s)", formatPairsList(att.AttendedPairs))
 			case "absent":
 				currentStatus = "❌ Отсутствует"
 			case "ill":
@@ -277,7 +275,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		if err == nil {
 			h.ReloadStudentsCache()
 
-			students, _ := database.GetAllStudents(h.DB)
+			students := h.GetCachedStudents()
 			var tgID int64
 			for _, st := range students {
 				if st.ID == targetID {
@@ -337,84 +335,6 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 		)
 		return h.sendOrEdit(c, "📈 **Управление баллами (Физика / История)**\nВыбери действие:", menu, tele.ModeMarkdown)
 
-	case "adm_weekly_report":
-		_ = c.Respond()
-		now := nowMSK()
-		offset := (int(now.Weekday()) + 6) % 7
-		monday := now.AddDate(0, 0, -offset)
-		saturday := monday.AddDate(0, 0, 5)
-
-		startStr := monday.Format("2006-01-02")
-		endStr := saturday.Format("2006-01-02")
-
-		students, _ := database.GetAllStudents(h.DB)
-		records, _ := database.GetAttendanceRange(h.DB, startStr, endStr)
-
-		attMap := make(map[int64]map[string]string)
-		for _, r := range records {
-			if attMap[r.StudentID] == nil {
-				attMap[r.StudentID] = make(map[string]string)
-			}
-			attMap[r.StudentID][r.LessonDate] = r.Status
-		}
-
-		studyWeekdays, _ := database.GetSetting(h.DB, "study_weekdays")
-		if studyWeekdays == "" {
-			studyWeekdays = "1,2,3,4,5,6"
-		}
-		active := make(map[string]bool)
-		for _, d := range strings.Split(studyWeekdays, ",") {
-			if d != "" {
-				active[d] = true
-			}
-		}
-
-		var passedDates []string
-		for d := 0; d < 7; d++ {
-			dayDate := monday.AddDate(0, 0, d)
-			dayStr := dayDate.Format("2006-01-02")
-			if dayStr > today {
-				break
-			}
-			if active[fmt.Sprintf("%d", int(dayDate.Weekday()))] {
-				passedDates = append(passedDates, dayStr)
-			}
-		}
-
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("📈 **Отчёт посещаемости за неделю**\n_(%s — %s, учтено дней: %d)_\n\n", monday.Format("02.01"), saturday.Format("02.01"), len(passedDates)))
-
-		for i, s := range students {
-			presentDays, absentDays, illDays := 0, 0, 0
-			for _, dStr := range passedDates {
-				st := ""
-				if attMap[s.ID] != nil {
-					st = attMap[s.ID][dStr]
-				}
-				switch st {
-				case "present", "partial":
-					presentDays++
-				case "absent":
-					absentDays++
-				case "ill":
-					illDays++
-				case "":
-					if s.IsIll {
-						illDays++
-					} else if s.IsTrusted {
-						presentDays++
-					} else {
-						absentDays++
-					}
-				}
-			}
-			sb.WriteString(fmt.Sprintf("%d. **%s** — ✅ %d | ❌ %d | 🤒 %d\n", i+1, escapeMD(s.FullName), presentDays, absentDays, illDays))
-		}
-
-		menu := &tele.ReplyMarkup{}
-		menu.Inline(menu.Row(menu.Data("⬅️ В панель старосты", "adm_back", "")))
-		return h.sendOrEdit(c, sb.String(), menu, tele.ModeMarkdown)
-
 	case "adm_schedule_menu":
 		_ = c.Respond()
 		return h.renderScheduleMenu(c)
@@ -429,6 +349,7 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 			_ = c.Respond(&tele.CallbackResponse{Text: "🏖 Режим каникул/сессии включён!"})
 		}
 		return h.renderScheduleMenu(c)
+
 	case "adm_strikes_noop":
 		return c.Respond()
 	}
@@ -437,15 +358,12 @@ func (h *BotHandler) HandleAdminCallback(c tele.Context) error {
 }
 
 func (h *BotHandler) renderStrikesList(c tele.Context) error {
-	students, _ := database.GetAllStudents(h.DB)
+	students := h.GetCachedStudents()
 	menu := &tele.ReplyMarkup{}
 	var rows []tele.Row
 
 	for _, s := range students {
 		label := fmt.Sprintf("%s (%d)", s.FullName, s.Strikes)
-		if !s.IsTrusted && s.Strikes == 0 {
-			// обычный студент без страйков — всё равно показываем, но без +1
-		}
 		if s.IsTrusted {
 			rows = append(rows, menu.Row(
 				menu.Data(label, "adm_strikes_noop", ""),
@@ -466,7 +384,7 @@ func (h *BotHandler) renderStrikesList(c tele.Context) error {
 }
 
 func (h *BotHandler) renderTrustedList(c tele.Context) error {
-	students, _ := database.GetAllStudents(h.DB)
+	students := h.GetCachedStudents()
 	menu := &tele.ReplyMarkup{}
 	var rows []tele.Row
 
