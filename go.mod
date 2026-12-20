@@ -10,7 +10,6 @@ require (
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/tursodatabase/libsql-client-go v0.0.0-20260528064733-9d5d30a29a60
 	golang.org/x/sync v0.25.0
-	gopkg.in/telebot.v3 v3.3.8
 	modernc.org/sqlite v1.64.0
 )
 
