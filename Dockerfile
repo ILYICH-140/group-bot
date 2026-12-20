@@ -2,7 +2,7 @@ FROM golang:1.27-alpine AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
-COPY . .
+COPY --from=builder --chown=appbot:appbot /app/configs ./configs
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bot ./cmd/bot
 
 FROM alpine:3.22
