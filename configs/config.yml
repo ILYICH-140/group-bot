@@ -1,0 +1,25 @@
+telegram:
+  token: ${BOT_TOKEN}
+  owner_id: ${OWNER_TG_ID}
+  api_timeout_seconds: 15
+  poll_timeout_seconds: 10
+  proxy_url: ${PROXY_URL}
+
+http:
+  port: ${PORT}
+
+db:
+  path: ${DB_PATH}
+  turso_url: ${TURSO_URL}
+  turso_token: ${TURSO_TOKEN}
+
+cleanup:
+  retention_days: 14
+  interval_minutes: 60
+
+scheduler:
+  tick_seconds: 15
+
+log:
+  level: info
+  format: text
