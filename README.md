@@ -65,17 +65,23 @@ Telegram-бот на **Go** для управления учебными гру�
    go vet ./...
    ```
 
-## ☁️ Деплой на Render
+## ☁️ Деплой на Render + мониторинг 24/7
 
 1. Подключите репозиторий к Render как **Web Service** с окружением **Docker** (push в ветку `main` запускает сборку автоматически).
+
 2. В разделе **Environment Variables** укажите `BOT_TOKEN`, `OWNER_TG_ID`, `TURSO_URL` и `TURSO_TOKEN`. Переменную `PROXY_URL` добавлять не нужно, а `PORT` платформа задаст сама (`10000`).
-3. Чтобы бесплатный инстанс не засыпал через 15 минут простоя, настройте внешний пинг на [cron-job.org](https://cron-job.org/) каждые 5 минут по адресу `https://<ваш-сервис>.onrender.com/` (или `/health`).
-4. После запуска убедитесь по логам Render, что миграции `goose` применились успешно и нет ошибок `409 Conflict`.
+
+3. **UptimeRobot** — пингует `https://group-bot-lt9h.onrender.com/` каждые 5 минут (таймаут 60 сек), не даёт Render уснуть.
+
+4. **GitHub Actions** — `.github/workflows/keep-alive.yml`, резервный пинг каждые 10 минут.
+
+5. После запуска убедитесь по логам Render, что миграции `goose` применились успешно и нет ошибок `409 Conflict`.
 
 ## 📝 Актуальная версия
 
-* **[v2.0.1] (2026-12-20):** Переход на Clean Architecture (`domain`, `application`, `delivery`, `infra`), замена `telebot.v3` на `telego`, внедрение миграций `goose`, поддержка нескольких групп и инвайт-кодов, фоновые воркеры и `graceful shutdown`.
-* Подробная история изменений собрана в файле **[CHANGELOG.md](./CHANGELOG.md)**.
+* **[v2.0.2] (2026-12-22):** мониторинг через UptimeRobot + GitHub Actions вместо cron-job.org; обновлён README под новую архитектуру.
+
+* Полная история всех релизов доступна в файле **[CHANGELOG.md](./CHANGELOG.md)**.
 
 ## 🙏 Благодарности
 
