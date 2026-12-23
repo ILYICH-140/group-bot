@@ -21,18 +21,22 @@ type Handler struct {
 	svc     *application.Service
 	ownerID int64
 
-	mu      sync.Mutex
-	states  map[int64]string
-	confirm map[string]time.Time
+	botUsername string
+	mu          sync.Mutex
+	states      map[int64]string
+	confirm     map[string]time.Time
+	panelMsgID  map[int64]int
 }
 
-func NewHandler(bot *telego.Bot, svc *application.Service, ownerID int64) *Handler {
+func NewHandler(bot *telego.Bot, svc *application.Service, ownerID int64, botUsername string) *Handler {
 	return &Handler{
-		bot:     bot,
-		svc:     svc,
-		ownerID: ownerID,
-		states:  make(map[int64]string),
-		confirm: make(map[string]time.Time),
+		bot:         bot,
+		svc:         svc,
+		ownerID:     ownerID,
+		botUsername: botUsername,
+		states:      make(map[int64]string),
+		confirm:     make(map[string]time.Time),
+		panelMsgID:  make(map[int64]int),
 	}
 }
 
@@ -74,8 +78,6 @@ func (h *Handler) handleMessage(ctx context.Context, msg telego.Message) error {
 		switch cmd {
 		case "start":
 			return h.handleStart(ctx, msg.Chat.ID, tgID)
-		case "help":
-			return h.reply(ctx, msg.Chat.ID, helpText)
 		case "join":
 			return h.handleJoin(ctx, msg.Chat.ID, tgID, args, first, last, username)
 		case "invite":
@@ -96,7 +98,16 @@ func (h *Handler) handleMessage(ctx context.Context, msg telego.Message) error {
 			return nil
 		}
 	}
-
+	if st := h.getState(tgID); st != "" {
+		switch {
+		case st == "own_create_group":
+			return h.handleOwnerCreateGroup(ctx, msg.Chat.ID, tgID, text)
+		case st == "own_wait_invite_group":
+			return h.handleOwnerInviteGroup(ctx, msg.Chat.ID, tgID, text)
+		case st == "own_wait_delete_group":
+			return h.handleOwnerDeleteGroup(ctx, msg.Chat.ID, tgID, text)
+		}
+	}
 	// Ожидание названия очереди после wizard.
 	if meta := h.getState(tgID); strings.HasPrefix(meta, "queue|") {
 		return h.handleQueueTitle(ctx, msg.Chat.ID, tgID, meta, text)
@@ -183,6 +194,26 @@ func (h *Handler) edit(ctx context.Context, chatID int64, msgID int, text string
 	return err
 }
 
+func (h *Handler) showPanel(ctx context.Context, chatID, tgID int64, text string, markup *telego.InlineKeyboardMarkup) error {
+	h.mu.Lock()
+	msgID := h.panelMsgID[tgID]
+	h.mu.Unlock()
+
+	if msgID != 0 {
+		if err := h.edit(ctx, chatID, msgID, text, markup); err == nil {
+			return nil
+		}
+	}
+	msg, err := h.send(ctx, chatID, 0, text, markup)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.panelMsgID[tgID] = msg.MessageID
+	h.mu.Unlock()
+	return nil
+}
+
 func (h *Handler) answer(ctx context.Context, id, text string, alert bool) {
 	_ = h.bot.AnswerCallbackQuery(ctx, &telego.AnswerCallbackQueryParams{
 		CallbackQueryID: id, Text: text, ShowAlert: alert,
@@ -224,22 +255,19 @@ func errorText(err error) string {
 
 func (h *Handler) handleStart(ctx context.Context, chatID, tgID int64) error {
 	if tgID == h.ownerID {
-		return h.reply(ctx, chatID, ownerHelpText)
+		if st, err := h.svc.StudentByTelegram(ctx, tgID); err == nil {
+			text, markup := mainMenu(st)
+			return h.showPanel(ctx, chatID, tgID, text, markup)
+		}
+		text := "👑 Ты владелец. Открой /panel, чтобы управлять группами."
+		return h.showPanel(ctx, chatID, tgID, text, nil)
 	}
 	st, err := h.svc.StudentByTelegram(ctx, tgID)
 	if err != nil {
-		return h.reply(ctx, chatID, noAccessText)
+		return h.showPanel(ctx, chatID, tgID, noAccessText, nil)
 	}
 	text, markup := mainMenu(st)
-	return h.editOrSend(ctx, chatID, 0, text, markup)
-}
-
-func (h *Handler) editOrSend(ctx context.Context, chatID int64, msgID int, text string, markup *telego.InlineKeyboardMarkup) error {
-	if msgID != 0 {
-		return h.edit(ctx, chatID, msgID, text, markup)
-	}
-	_, err := h.send(ctx, chatID, 0, text, markup)
-	return err
+	return h.showPanel(ctx, chatID, tgID, text, markup)
 }
 
 func (h *Handler) handleJoin(ctx context.Context, chatID, tgID int64, args, first, last, username string) error {
@@ -256,8 +284,7 @@ func (h *Handler) handleJoin(ctx context.Context, chatID, tgID int64, args, firs
 	}
 	st, _ := h.svc.StudentByTelegram(ctx, tgID)
 	text, markup := mainMenu(st)
-	_, err := h.send(ctx, chatID, 0, "✅ Ты в группе!\n\n"+text, markup)
-	return err
+	return h.showPanel(ctx, chatID, tgID, "✅ Ты в группе!\n\n"+text, markup)
 }
 
 func (h *Handler) handleInvite(ctx context.Context, chatID, tgID int64, args string) error {
@@ -291,6 +318,11 @@ func humanTTL(d time.Duration) string {
 }
 
 func (h *Handler) handlePanel(ctx context.Context, chatID, tgID int64) error {
+	if tgID == h.ownerID {
+		hasAdmin := h.hasAdminGroup(ctx, tgID)
+		text, markup := ownerRootPanel(hasAdmin)
+		return h.showPanel(ctx, chatID, tgID, text, markup)
+	}
 	st, err := h.svc.StudentByTelegram(ctx, tgID)
 	if err != nil {
 		return h.reply(ctx, chatID, noAccessText)
@@ -298,9 +330,21 @@ func (h *Handler) handlePanel(ctx context.Context, chatID, tgID int64) error {
 	if !st.CanManage() {
 		return h.reply(ctx, chatID, "Нет прав")
 	}
-	text, markup := adminPanel()
-	_, err = h.send(ctx, chatID, 0, text, markup)
-	return err
+	text, markup := adminSetupPanel()
+	return h.showPanel(ctx, chatID, tgID, text, markup)
+}
+
+func (h *Handler) hasAdminGroup(ctx context.Context, tgID int64) bool {
+	list, err := h.svc.FindStudentsByTelegram(ctx, tgID)
+	if err != nil {
+		return false
+	}
+	for _, s := range list {
+		if s.CanManage() {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) handleSetTopic(ctx context.Context, msg telego.Message, tgID int64) error {
@@ -390,6 +434,69 @@ func (h *Handler) handleAdminInvite(ctx context.Context, chatID, tgID int64, arg
 	return h.reply(ctx, chatID, fmt.Sprintf("🎟 Инвайт старосты для группы %d:\n<code>%s</code>\nДействует 7 дней, одноразовый.", gid, inv.Code))
 }
 
+func (h *Handler) handleOwnerCreateGroup(ctx context.Context, chatID, tgID int64, title string) error {
+	if tgID != h.ownerID {
+		return nil
+	}
+	g, err := h.svc.CreateGroup(ctx, title)
+	if err != nil {
+		return h.reply(ctx, chatID, errorText(err))
+	}
+	h.setState(tgID, "")
+	return h.showPanel(ctx, chatID, tgID, fmt.Sprintf("✅ Группа создана: <b>%s</b> (id=%d)", html.EscapeString(g.Title), g.ID), kb(
+		row(b("🎟 Инвайт старосте", "own|invite|"+strconv.FormatInt(g.ID, 10))),
+		row(b("⬅️ К группам", "own|groups")),
+	))
+}
+
+func (h *Handler) handleOwnerInviteGroup(ctx context.Context, chatID, tgID int64, args string) error {
+	if tgID != h.ownerID {
+		return nil
+	}
+	gid, err := strconv.ParseInt(strings.TrimSpace(args), 10, 64)
+	if err != nil {
+		return h.reply(ctx, chatID, "Нужен числовой id группы. Попробуй ещё раз:")
+	}
+	g, err := h.svc.Group(ctx, gid)
+	if err != nil {
+		return h.reply(ctx, chatID, "Группа не найдена. Попробуй ещё раз:")
+	}
+	inv, err := h.svc.CreateInvite(ctx, application.CreateInviteInput{
+		GroupID: gid, ActorTelegramID: tgID,
+		Role: domain.RoleAdmin, MaxUses: 1, TTL: 7 * 24 * time.Hour,
+	})
+	if err != nil {
+		h.setState(tgID, "")
+		return h.reply(ctx, chatID, errorText(err))
+	}
+	h.setState(tgID, "")
+	return h.reply(ctx, chatID, fmt.Sprintf(
+		"🎟 <b>Инвайт для старосты группы «%s»</b>\n\nОтправь боту @%s:\n\n<code>/join %s</code>\n\nОдноразовый, действует 7 дней.",
+		html.EscapeString(g.Title), h.botUsername, inv.Code,
+	))
+}
+
+func (h *Handler) handleOwnerDeleteGroup(ctx context.Context, chatID, tgID int64, args string) error {
+	if tgID != h.ownerID {
+		return nil
+	}
+	gid, err := strconv.ParseInt(strings.TrimSpace(args), 10, 64)
+	if err != nil {
+		return h.reply(ctx, chatID, "Нужен числовой id группы. Попробуй ещё раз:")
+	}
+	g, err := h.svc.Group(ctx, gid)
+	if err != nil {
+		return h.reply(ctx, chatID, "Группа не найдена. Попробуй ещё раз:")
+	}
+	h.setState(tgID, "")
+	return h.showPanel(ctx, chatID, tgID,
+		fmt.Sprintf("🗑 Точно удалить группу <b>%s</b> (id=%d)?", html.EscapeString(g.Title), g.ID),
+		kb(
+			row(b("Да, удалить", "own|delete_yes|"+strconv.FormatInt(g.ID, 10)), b("Отмена", "own|delete_no|"+strconv.FormatInt(g.ID, 10))),
+		),
+	)
+}
+
 // ---------- Callbacks ----------
 
 func (h *Handler) handleCallback(ctx context.Context, query telego.CallbackQuery) error {
@@ -447,6 +554,8 @@ func (h *Handler) routeCallback(
 		return h.cbAdmin(ctx, tgID, parts, edit)
 	case "q":
 		return h.cbQueue(ctx, tgID, chatID, chatType, parts, edit, toast, alert)
+	case "own":
+		return h.cbOwner(ctx, tgID, parts, edit, toast, alert)
 	}
 	return nil
 }
@@ -466,8 +575,8 @@ func (h *Handler) cbNav(ctx context.Context, tgID int64, action string, edit fun
 		return h.showQueuesList(ctx, tgID, edit)
 	case "profile":
 		return h.showProfile(ctx, tgID, edit)
-	case "admin":
-		return h.showAdminPanel(ctx, tgID, edit)
+	case "manage":
+		return h.showGroupManagePanel(ctx, tgID, edit)
 	}
 	return nil
 }
@@ -479,16 +588,24 @@ func mainMenu(st domain.Student) (string, *telego.InlineKeyboardMarkup) {
 		row(b("👤 Мой профиль", "nav|profile")),
 	}
 	if st.CanManage() {
-		rows = append(rows, row(b("👑 Панель старосты", "nav|admin")))
+		rows = append(rows, row(b("⚙️ Управление группой", "nav|manage")))
 	}
 	return text, kb(rows...)
 }
 
-func adminPanel() (string, *telego.InlineKeyboardMarkup) {
+func ownerRootPanel(hasAdmin bool) (string, *telego.InlineKeyboardMarkup) {
+	rows := [][]telego.InlineKeyboardButton{
+		row(b("👑 Панель владельца", "own|panel")),
+	}
+	if hasAdmin {
+		rows = append(rows, row(b("👑 Панель старосты", "adm|setup")))
+	}
+	return "👑 <b>Панель управления</b>\nВыбери панель:", kb(rows...)
+}
+
+func adminSetupPanel() (string, *telego.InlineKeyboardMarkup) {
 	return "👑 <b>Панель старосты</b>\nВыбери действие:", kb(
-		row(b("📊 Сводка на сегодня", "adm|summary"), b("🟢 Надёжные люди", "adm|trust")),
-		row(b("➕ Создать очередь", "q|new"), b("⚙️ Управление очередями", "q|list")),
-		row(b("⬅️ В главное меню", "nav|main")),
+		row(b("✏️ Изменить ФИО", "adm|rename"), b("🎟 Инвайт студентам", "adm|invite_students")),
 	)
 }
 
@@ -777,7 +894,7 @@ func (h *Handler) showQueuesList(ctx context.Context, tgID int64, edit func(stri
 	return edit(text, kb(rows...))
 }
 
-func (h *Handler) showAdminPanel(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+func (h *Handler) showGroupManagePanel(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
 	st, err := h.svc.StudentByTelegram(ctx, tgID)
 	if err != nil {
 		return err
@@ -785,8 +902,147 @@ func (h *Handler) showAdminPanel(ctx context.Context, tgID int64, edit func(stri
 	if !st.CanManage() {
 		return domain.ErrUnauthorized
 	}
-	text, markup := adminPanel()
+	text, markup := groupManagePanel()
 	return edit(text, markup)
+}
+
+func groupManagePanel() (string, *telego.InlineKeyboardMarkup) {
+	return "⚙️ <b>Управление группой</b>\nВыбери действие:", kb(
+		row(b("📊 Сводка на сегодня", "adm|summary"), b("🟢 Надёжные люди", "adm|trust")),
+		row(b("➕ Создать очередь", "q|new"), b("⚙️ Управление очередями", "q|list")),
+		row(b("🗓 График", "adm|schedule")),
+		row(b("⬅️ В главное меню", "nav|main")),
+	)
+}
+
+func (h *Handler) cbOwner(ctx context.Context, tgID int64, parts []string, edit func(string, *telego.InlineKeyboardMarkup) error, toast *string, alert *bool) error {
+	if tgID != h.ownerID {
+		return domain.ErrUnauthorized
+	}
+	switch parts[1] {
+	case "panel":
+		text, markup := ownerPanel()
+		return edit(text, markup)
+	case "back":
+		hasAdmin := h.hasAdminGroup(ctx, tgID)
+		text, markup := ownerRootPanel(hasAdmin)
+		return edit(text, markup)
+	case "groups":
+		return h.cbOwnerGroups(ctx, tgID, edit)
+	case "group":
+		if len(parts) < 3 {
+			return nil
+		}
+		return h.cbOwnerGroupCard(ctx, tgID, parts[2], edit)
+	case "create":
+		h.setState(tgID, "own_create_group")
+		return edit("✍️ Введи название новой группы:", nil)
+	case "invite":
+		return h.cbOwnerInviteList(ctx, tgID, edit)
+	case "delete":
+		return h.cbOwnerDeleteList(ctx, tgID, edit)
+	case "delete_yes":
+		if len(parts) < 3 {
+			return nil
+		}
+		id, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		if err := h.svc.DeleteGroup(ctx, id); err != nil {
+			return err
+		}
+		*toast = "🗑 Группа удалена"
+		return h.cbOwnerGroups(ctx, tgID, edit)
+	case "delete_no":
+		if len(parts) < 3 {
+			return nil
+		}
+		return h.cbOwnerGroupCard(ctx, tgID, parts[2], edit)
+	}
+	return nil
+}
+
+func (h *Handler) cbOwnerGroups(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	groups, err := h.svc.Groups(ctx)
+	if err != nil {
+		return err
+	}
+	if len(groups) == 0 {
+		return edit("👥 Групп пока нет.", kb(row(b("➕ Создать группу", "own|create")), row(b("⬅️ В панель", "own|back"))))
+	}
+	var sb strings.Builder
+	sb.WriteString("👥 <b>Группы:</b>\n\n")
+	for i, g := range groups {
+		sb.WriteString(fmt.Sprintf("%d. %s (id=%d)\n", i+1, html.EscapeString(g.Title), g.ID))
+	}
+	rows := [][]telego.InlineKeyboardButton{
+		row(b("⬅️ В панель", "own|back")),
+	}
+	for _, g := range groups {
+		rows = append(rows, row(b(fmt.Sprintf("⚙️ %s (id=%d)", g.Title, g.ID), "own|group|"+strconv.FormatInt(g.ID, 10))))
+	}
+	return edit(sb.String(), kb(rows...))
+}
+
+func (h *Handler) cbOwnerGroupCard(ctx context.Context, tgID int64, idStr string, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		return err
+	}
+	g, err := h.svc.Group(ctx, id)
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("👥 <b>%s</b> (id=%d)", html.EscapeString(g.Title), g.ID)
+	markup := kb(
+		row(b("🎟 Инвайт старосте", "own|invite|"+idStr)),
+		row(b("🗑 Удалить", "own|delete_confirm|"+idStr)),
+		row(b("⬅️ К группам", "own|groups")),
+	)
+	return edit(text, markup)
+}
+
+func (h *Handler) cbOwnerInviteList(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	groups, err := h.svc.Groups(ctx)
+	if err != nil {
+		return err
+	}
+	if len(groups) == 0 {
+		return edit("Нет групп для инвайта.", kb(row(b("⬅️ В панель", "own|back"))))
+	}
+	var sb strings.Builder
+	sb.WriteString("🎟 <b>Инвайт старосте</b>\nНапиши id группы:\n\n")
+	for _, g := range groups {
+		sb.WriteString(fmt.Sprintf("• %s — id=%d\n", html.EscapeString(g.Title), g.ID))
+	}
+	h.setState(tgID, "own_wait_invite_group")
+	return edit(sb.String(), kb(row(b("⬅️ В панель", "own|back"))))
+}
+
+func (h *Handler) cbOwnerDeleteList(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	groups, err := h.svc.Groups(ctx)
+	if err != nil {
+		return err
+	}
+	if len(groups) == 0 {
+		return edit("Нет групп для удаления.", kb(row(b("⬅️ В панель", "own|back"))))
+	}
+	var sb strings.Builder
+	sb.WriteString("🗑 <b>Удалить группу</b>\nНапиши id группы:\n\n")
+	for _, g := range groups {
+		sb.WriteString(fmt.Sprintf("• %s — id=%d\n", html.EscapeString(g.Title), g.ID))
+	}
+	h.setState(tgID, "own_wait_delete_group")
+	return edit(sb.String(), kb(row(b("⬅️ В панель", "own|back"))))
+}
+
+func ownerPanel() (string, *telego.InlineKeyboardMarkup) {
+	return "👑 <b>Панель владельца</b>\nВыбери действие:", kb(
+		row(b("👥 Группы", "own|groups"), b("➕ Создать группу", "own|create")),
+		row(b("🎟 Инвайт старосте", "own|invite"), b("🗑 Удалить группу", "own|delete")),
+		row(b("⬅️ В панель", "own|back")),
+	)
 }
 
 func (h *Handler) cbAdmin(ctx context.Context, tgID int64, parts []string, edit func(string, *telego.InlineKeyboardMarkup) error) error {
@@ -822,6 +1078,54 @@ func (h *Handler) cbAdmin(ctx context.Context, tgID int64, parts []string, edit 
 			return err
 		}
 		return h.showTrusted(ctx, tgID, edit)
+	case "setup":
+		if tgID == h.ownerID {
+			text, markup := adminSetupPanel()
+			return edit(text, markup)
+		}
+		return nil
+	case "schedule":
+		return h.showSchedule(ctx, tgID, edit)
+	case "toggle_day":
+		if len(parts) < 3 {
+			return nil
+		}
+		day := parts[2]
+		weekdays, _ := h.svc.Setting(ctx, st.GroupID, "study_weekdays")
+		if weekdays == "" {
+			weekdays = "1,2,3,4,5,6"
+		}
+		active := map[string]bool{}
+		for _, d := range strings.Split(weekdays, ",") {
+			if d = strings.TrimSpace(d); d != "" {
+				active[d] = true
+			}
+		}
+		if active[day] {
+			delete(active, day)
+		} else {
+			active[day] = true
+		}
+		var out []string
+		for _, d := range []string{"1", "2", "3", "4", "5", "6", "0"} {
+			if active[d] {
+				out = append(out, d)
+			}
+		}
+		if err := h.svc.SetSetting(ctx, st.GroupID, "study_weekdays", strings.Join(out, ",")); err != nil {
+			return err
+		}
+		return h.showSchedule(ctx, tgID, edit)
+	case "toggle_vacation":
+		cur, _ := h.svc.Setting(ctx, st.GroupID, "vacation_mode")
+		next := "1"
+		if cur == "1" {
+			next = "0"
+		}
+		if err := h.svc.SetSetting(ctx, st.GroupID, "vacation_mode", next); err != nil {
+			return err
+		}
+		return h.showSchedule(ctx, tgID, edit)
 	}
 	return nil
 }
@@ -845,6 +1149,50 @@ func (h *Handler) showTrusted(ctx context.Context, tgID int64, edit func(string,
 	}
 	rows = append(rows, row(b("⬅️ Назад", "nav|admin")))
 	return edit("🟢 <b>Надёжные люди</b>\nНажми на фамилию, чтобы переключить:", kb(rows...))
+}
+
+func (h *Handler) showSchedule(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	st, err := h.svc.StudentByTelegram(ctx, tgID)
+	if err != nil {
+		return err
+	}
+	if !st.CanManage() {
+		return domain.ErrUnauthorized
+	}
+
+	weekdays, _ := h.svc.Setting(ctx, st.GroupID, "study_weekdays")
+	if weekdays == "" {
+		weekdays = "1,2,3,4,5,6"
+	}
+	active := map[string]bool{}
+	for _, d := range strings.Split(weekdays, ",") {
+		active[strings.TrimSpace(d)] = true
+	}
+
+	dayBtn := func(code, name string) telego.InlineKeyboardButton {
+		icon := "❌ "
+		if active[code] {
+			icon = "✅ "
+		}
+		return b(icon+name, "adm|toggle_day|"+code)
+	}
+
+	vacation, _ := h.svc.Setting(ctx, st.GroupID, "vacation_mode")
+	vacLabel := "🏖 Каникулы / Сессия: ВЫКЛ"
+	if vacation == "1" {
+		vacLabel = "🏖 Каникулы / Сессия: ВКЛ (рассылка на паузе)"
+	}
+
+	markup := kb(
+		row(dayBtn("1", "Пн"), dayBtn("2", "Вт"), dayBtn("3", "Ср"), dayBtn("4", "Чт")),
+		row(dayBtn("5", "Пт"), dayBtn("6", "Сб"), dayBtn("0", "Вс")),
+		row(b(vacLabel, "adm|toggle_vacation")),
+		row(b("⬅️ Назад", "nav|manage")),
+	)
+	text := "🗓 <b>График учёбы и рассылки</b>\n\n" +
+		"• Выбери учебные дни недели — в дни с ❌ утренняя рассылка не приходит.\n" +
+		"• <b>Каникулы / Сессия:</b> пауза утренних уведомлений для всей группы."
+	return edit(text, markup)
 }
 
 func renderSummary(rows []application.SummaryRow, date string, now time.Time) string {

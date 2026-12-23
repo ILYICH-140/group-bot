@@ -76,7 +76,7 @@ func Run(ctx context.Context) error {
 		Morning:    messenger,
 	})
 
-	handler := telegram.NewHandler(bot, svc, ownerID)
+	handler := telegram.NewHandler(bot, svc, ownerID, me.Username)
 
 	// HTTP healthcheck
 	port := cfg.HTTP.Port

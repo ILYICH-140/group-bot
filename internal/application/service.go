@@ -72,6 +72,10 @@ func (s *Service) actor(ctx context.Context, groupID, tgID int64) (domain.Studen
 	return s.students.GetByTelegram(ctx, groupID, tgID)
 }
 
+func (s *Service) FindStudentsByTelegram(ctx context.Context, tgID int64) ([]domain.Student, error) {
+	return s.students.FindByTelegram(ctx, tgID)
+}
+
 func (s *Service) studentByTelegram(ctx context.Context, tgID int64) (domain.Student, error) {
 	list, err := s.students.FindByTelegram(ctx, tgID)
 	if err != nil {
@@ -107,6 +111,14 @@ func (s *Service) Group(ctx context.Context, id int64) (domain.Group, error) {
 
 func (s *Service) Groups(ctx context.Context) ([]domain.Group, error) {
 	return s.groups.List(ctx)
+}
+
+func (s *Service) Setting(ctx context.Context, groupID int64, key string) (string, error) {
+	return s.settings.Get(ctx, groupID, key)
+}
+
+func (s *Service) SetSetting(ctx context.Context, groupID int64, key, value string) error {
+	return s.settings.Set(ctx, groupID, key, value)
 }
 
 func (s *Service) GetAttendance(ctx context.Context, studentID int64, date string) (domain.Attendance, bool, error) {
