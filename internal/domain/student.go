@@ -20,6 +20,7 @@ type Student struct {
 	ID             int64
 	GroupID        int64
 	TelegramID     int64
+	Username       string
 	FullName       string
 	Role           Role
 	IsTrusted      bool

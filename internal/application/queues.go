@@ -275,6 +275,7 @@ func (s *Service) buildQueueView(ctx context.Context, q domain.Queue) (QueueView
 			Position:   i + 1,
 			StudentID:  st.ID,
 			TelegramID: st.TelegramID,
+			Username:   st.Username,
 			FullName:   st.FullName,
 			IsPresent:  domain.StudentIsPresent(st, attByStudent[st.ID], q.PairNumber),
 		})

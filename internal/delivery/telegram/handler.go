@@ -106,9 +106,10 @@ func (h *Handler) handleMessage(ctx context.Context, msg telego.Message) error {
 			return h.handleOwnerInviteGroup(ctx, msg.Chat.ID, tgID, text)
 		case st == "own_wait_delete_group":
 			return h.handleOwnerDeleteGroup(ctx, msg.Chat.ID, tgID, text)
+		case strings.HasPrefix(st, "rename_wait_name|"):
+			return h.handleRenameName(ctx, msg.Chat.ID, tgID, st, text)
 		}
 	}
-	// Ожидание названия очереди после wizard.
 	if meta := h.getState(tgID); strings.HasPrefix(meta, "queue|") {
 		return h.handleQueueTitle(ctx, msg.Chat.ID, tgID, meta, text)
 	}
@@ -214,6 +215,17 @@ func (h *Handler) showPanel(ctx context.Context, chatID, tgID int64, text string
 	return nil
 }
 
+func (h *Handler) sendPanel(ctx context.Context, chatID, tgID int64, text string, markup *telego.InlineKeyboardMarkup) error {
+	msg, err := h.send(ctx, chatID, 0, text, markup)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.panelMsgID[tgID] = msg.MessageID
+	h.mu.Unlock()
+	return nil
+}
+
 func (h *Handler) answer(ctx context.Context, id, text string, alert bool) {
 	_ = h.bot.AnswerCallbackQuery(ctx, &telego.AnswerCallbackQueryParams{
 		CallbackQueryID: id, Text: text, ShowAlert: alert,
@@ -257,17 +269,17 @@ func (h *Handler) handleStart(ctx context.Context, chatID, tgID int64) error {
 	if tgID == h.ownerID {
 		if st, err := h.svc.StudentByTelegram(ctx, tgID); err == nil {
 			text, markup := mainMenu(st)
-			return h.showPanel(ctx, chatID, tgID, text, markup)
+			return h.sendPanel(ctx, chatID, tgID, text, markup)
 		}
 		text := "👑 Ты владелец. Открой /panel, чтобы управлять группами."
-		return h.showPanel(ctx, chatID, tgID, text, nil)
+		return h.sendPanel(ctx, chatID, tgID, text, nil)
 	}
 	st, err := h.svc.StudentByTelegram(ctx, tgID)
 	if err != nil {
-		return h.showPanel(ctx, chatID, tgID, noAccessText, nil)
+		return h.sendPanel(ctx, chatID, tgID, noAccessText, nil)
 	}
 	text, markup := mainMenu(st)
-	return h.showPanel(ctx, chatID, tgID, text, markup)
+	return h.sendPanel(ctx, chatID, tgID, text, markup)
 }
 
 func (h *Handler) handleJoin(ctx context.Context, chatID, tgID int64, args, first, last, username string) error {
@@ -279,12 +291,12 @@ func (h *Handler) handleJoin(ctx context.Context, chatID, tgID int64, args, firs
 	if name == "" {
 		name = username
 	}
-	if _, err := h.svc.JoinByInvite(ctx, code, tgID, name); err != nil {
+	if _, err := h.svc.JoinByInvite(ctx, code, tgID, name, username); err != nil {
 		return h.reply(ctx, chatID, errorText(err))
 	}
 	st, _ := h.svc.StudentByTelegram(ctx, tgID)
 	text, markup := mainMenu(st)
-	return h.showPanel(ctx, chatID, tgID, "✅ Ты в группе!\n\n"+text, markup)
+	return h.sendPanel(ctx, chatID, tgID, "✅ Ты в группе!\n\n"+text, markup)
 }
 
 func (h *Handler) handleInvite(ctx context.Context, chatID, tgID int64, args string) error {
@@ -321,7 +333,7 @@ func (h *Handler) handlePanel(ctx context.Context, chatID, tgID int64) error {
 	if tgID == h.ownerID {
 		hasAdmin := h.hasAdminGroup(ctx, tgID)
 		text, markup := ownerRootPanel(hasAdmin)
-		return h.showPanel(ctx, chatID, tgID, text, markup)
+		return h.sendPanel(ctx, chatID, tgID, text, markup)
 	}
 	st, err := h.svc.StudentByTelegram(ctx, tgID)
 	if err != nil {
@@ -330,8 +342,8 @@ func (h *Handler) handlePanel(ctx context.Context, chatID, tgID int64) error {
 	if !st.CanManage() {
 		return h.reply(ctx, chatID, "Нет прав")
 	}
-	text, markup := adminSetupPanel()
-	return h.showPanel(ctx, chatID, tgID, text, markup)
+	text, markup := adminSetupPanel("nav|main")
+	return h.sendPanel(ctx, chatID, tgID, text, markup)
 }
 
 func (h *Handler) hasAdminGroup(ctx context.Context, tgID int64) bool {
@@ -603,17 +615,20 @@ func ownerRootPanel(hasAdmin bool) (string, *telego.InlineKeyboardMarkup) {
 	return "👑 <b>Панель управления</b>\nВыбери панель:", kb(rows...)
 }
 
-func adminSetupPanel() (string, *telego.InlineKeyboardMarkup) {
-	return "👑 <b>Панель старосты</b>\nВыбери действие:", kb(
+func adminSetupPanel(backCallback string) (string, *telego.InlineKeyboardMarkup) {
+	rows := [][]telego.InlineKeyboardButton{
 		row(b("✏️ Изменить ФИО", "adm|rename"), b("🎟 Инвайт студентам", "adm|invite_students")),
-	)
+	}
+	if backCallback != "" {
+		rows = append(rows, row(b("⬅️ Назад", backCallback)))
+	}
+	return "👑 <b>Панель старосты</b>\nВыбери действие:", kb(rows...)
 }
 
 func (h *Handler) cbAttendance(ctx context.Context, tgID int64, parts []string, edit func(string, *telego.InlineKeyboardMarkup) error, toast *string) error {
 	action := parts[1]
 	switch action {
 	case "set":
-		// att|set|date|status
 		if len(parts) < 4 {
 			return nil
 		}
@@ -647,7 +662,6 @@ func (h *Handler) cbAttendance(ctx context.Context, tgID int64, parts []string, 
 		}
 		return h.showPartial(ctx, tgID, parts[2], nil, edit)
 	case "partt":
-		// att|partt|date|selected|pair
 		if len(parts) < 5 {
 			return nil
 		}
@@ -657,7 +671,6 @@ func (h *Handler) cbAttendance(ctx context.Context, tgID int64, parts []string, 
 		selected[pair] = !selected[pair]
 		return h.showPartial(ctx, tgID, date, selected, edit)
 	case "parts":
-		// att|parts|date|selected
 		if len(parts) < 4 {
 			return nil
 		}
@@ -806,9 +819,9 @@ func (h *Handler) showProfile(ctx context.Context, tgID int64, edit func(string,
 	today := h.today()
 	att, has, _ := h.svc.GetAttendance(ctx, st.ID, today)
 
-	trust := "👤 <b>Обычный режим</b>\n_Отмечайся на пары сам или заранее._"
+	trust := "👤 Обычный режим\nОтмечайся на пары самостоятельно — каждый день или заранее на неделю."
 	if st.IsTrusted {
-		trust = "⭐ <b>Надёжный студент</b>\n_Если не отметишься, бот засчитает присутствие._"
+		trust = "⭐ Надёжный студент\nЕсли утром не отметишься — бот засчитает присутствие автоматически."
 	}
 	status := "⚠️ Не отмечен на сегодня"
 	if st.IsIll {
@@ -837,8 +850,8 @@ func (h *Handler) showProfile(ctx context.Context, tgID int64, edit func(string,
 		remindLabel = "🔕 Напоминалка: ВЫКЛ"
 	}
 
-	text := fmt.Sprintf("👤 <b>Профиль: %s</b>\n\n%s\n\n📅 <b>Сегодня (%s):</b> %s\n\nГруппа: id=%d",
-		html.EscapeString(st.FullName), trust, h.now().Format("02.01"), status, st.GroupID)
+	text := fmt.Sprintf("👤 <b>Профиль: %s</b>\n\n%s\n\n📅 <b>Сегодня (%s):</b> %s",
+		html.EscapeString(st.FullName), trust, h.now().Format("02.01"), status)
 	markup := kb(
 		row(b(illLabel, "prof|ill")),
 		row(b(remindLabel, "prof|remind")),
@@ -909,8 +922,7 @@ func (h *Handler) showGroupManagePanel(ctx context.Context, tgID int64, edit fun
 func groupManagePanel() (string, *telego.InlineKeyboardMarkup) {
 	return "⚙️ <b>Управление группой</b>\nВыбери действие:", kb(
 		row(b("📊 Сводка на сегодня", "adm|summary"), b("🟢 Надёжные люди", "adm|trust")),
-		row(b("➕ Создать очередь", "q|new"), b("⚙️ Управление очередями", "q|list")),
-		row(b("🗓 График", "adm|schedule")),
+		row(b("⚙️ Управление очередями", "q|list"), b("🗓 График", "adm|schedule")),
 		row(b("⬅️ В главное меню", "nav|main")),
 	)
 }
@@ -1040,7 +1052,6 @@ func (h *Handler) cbOwnerDeleteList(ctx context.Context, tgID int64, edit func(s
 func ownerPanel() (string, *telego.InlineKeyboardMarkup) {
 	return "👑 <b>Панель владельца</b>\nВыбери действие:", kb(
 		row(b("👥 Группы", "own|groups"), b("➕ Создать группу", "own|create")),
-		row(b("🎟 Инвайт старосте", "own|invite"), b("🗑 Удалить группу", "own|delete")),
 		row(b("⬅️ В панель", "own|back")),
 	)
 }
@@ -1059,7 +1070,7 @@ func (h *Handler) cbAdmin(ctx context.Context, tgID int64, parts []string, edit 
 		if err != nil {
 			return err
 		}
-		return edit(renderSummary(rows, h.today(), h.now()), kb(row(b("⬅️ Назад", "nav|admin"))))
+		return edit(renderSummary(rows, h.today(), h.now()), kb(row(b("⬅️ Назад", "nav|manage"))))
 	case "trust":
 		return h.showTrusted(ctx, tgID, edit)
 	case "trust_t":
@@ -1080,7 +1091,7 @@ func (h *Handler) cbAdmin(ctx context.Context, tgID int64, parts []string, edit 
 		return h.showTrusted(ctx, tgID, edit)
 	case "setup":
 		if tgID == h.ownerID {
-			text, markup := adminSetupPanel()
+			text, markup := adminSetupPanel("own|back")
 			return edit(text, markup)
 		}
 		return nil
@@ -1126,6 +1137,20 @@ func (h *Handler) cbAdmin(ctx context.Context, tgID int64, parts []string, edit 
 			return err
 		}
 		return h.showSchedule(ctx, tgID, edit)
+	case "rename":
+		return h.cbRenameList(ctx, tgID, edit)
+	case "rename_pick":
+		if len(parts) < 3 {
+			return nil
+		}
+		id, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		h.setState(tgID, fmt.Sprintf("rename_wait_name|%d", id))
+		return edit("✍️ Введи новое ФИО для студента:", nil)
+	case "invite_students":
+		return h.cbInviteStudents(ctx, tgID)
 	}
 	return nil
 }
@@ -1147,7 +1172,7 @@ func (h *Handler) showTrusted(ctx context.Context, tgID int64, edit func(string,
 		}
 		rows = append(rows, row(b(label, "adm|trust_t|"+strconv.FormatInt(s.ID, 10))))
 	}
-	rows = append(rows, row(b("⬅️ Назад", "nav|admin")))
+	rows = append(rows, row(b("⬅️ Назад", "nav|manage")))
 	return edit("🟢 <b>Надёжные люди</b>\nНажми на фамилию, чтобы переключить:", kb(rows...))
 }
 
@@ -1231,7 +1256,8 @@ func renderSummary(rows []application.SummaryRow, date string, now time.Time) st
 				badge = " <code>✍️</code>"
 			}
 		}
-		sb.WriteString(fmt.Sprintf("%d. %s <b>%s</b>%s%s\n", i+1, icon, html.EscapeString(r.Student.FullName), badge, extra))
+		sb.WriteString(fmt.Sprintf("%d. %s <a href=\"tg://user?id=%d\">%s</a>%s%s\n",
+			i+1, icon, r.Student.TelegramID, html.EscapeString(r.Student.FullName), badge, extra))
 		if r.Present {
 			present++
 		}
@@ -1285,6 +1311,11 @@ func (h *Handler) cbQueue(
 			}
 			resErr = err
 		case "leave":
+			if !h.confirmOnce(tgID, "leave|"+parts[2]) {
+				*toast = "Нажми «Выйти» ещё раз за 5 сек"
+				*alert = true
+				return nil
+			}
 			removed, err := h.svc.LeaveQueue(ctx, id, tgID)
 			if err == nil {
 				if removed {
@@ -1422,7 +1453,7 @@ func (h *Handler) showAdminQueues(ctx context.Context, tgID int64, edit func(str
 	}
 	rows = append(rows,
 		row(b("➕ Создать очередь", "q|new")),
-		row(b("⬅️ Назад", "nav|admin")),
+		row(b("⬅️ Назад", "nav|manage")),
 	)
 	return edit(text, kb(rows...))
 }
@@ -1464,7 +1495,7 @@ func (h *Handler) cbQueueNewDates(ctx context.Context, tgID int64, edit func(str
 		d := now.AddDate(0, 0, i)
 		rows = append(rows, row(b(d.Format("02.01.2006"), "q|new_date|"+d.Format("2006-01-02"))))
 	}
-	rows = append(rows, row(b("⬅️ Отмена", "nav|admin")))
+	rows = append(rows, row(b("⬅️ Отмена", "nav|manage")))
 	return edit("📅 <b>Создание очереди (1/4)</b>\nВыбери дату пары:", kb(rows...))
 }
 
@@ -1477,7 +1508,7 @@ func (h *Handler) cbQueueNewPairs(ctx context.Context, tgID int64, date string, 
 			b(domain.PairTime(n2), fmt.Sprintf("q|new_pair|%s|%d", date, n2)),
 		))
 	}
-	rows = append(rows, row(b("⬅️ Отмена", "nav|admin")))
+	rows = append(rows, row(b("⬅️ Отмена", "nav|manage")))
 	return edit("⏰ <b>Создание очереди (2/4)</b>\nВыбери пару:", kb(rows...))
 }
 
@@ -1503,7 +1534,7 @@ func (h *Handler) cbQueueNewOpen(ctx context.Context, tgID int64, date, pair str
 			rows = append(rows, row(timeBtns[i]))
 		}
 	}
-	rows = append(rows, row(b("⬅️ Отмена", "nav|admin")))
+	rows = append(rows, row(b("⬅️ Отмена", "nav|manage")))
 	return edit("⏳ <b>Создание очереди (3/4)</b>\nКогда открыть запись?", kb(rows...))
 }
 
@@ -1559,4 +1590,78 @@ func (h *Handler) handleQueueTitle(ctx context.Context, chatID, tgID int64, meta
 	}
 	h.setState(tgID, "")
 	return h.reply(ctx, chatID, fmt.Sprintf("✅ Очередь <b>%s</b> создана (id=%d).", html.EscapeString(q.Title), q.ID))
+}
+
+func (h *Handler) cbRenameList(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	st, err := h.svc.StudentByTelegram(ctx, tgID)
+	if err != nil {
+		return err
+	}
+	students, err := h.svc.StudentsByGroup(ctx, st.GroupID)
+	if err != nil {
+		return err
+	}
+	if len(students) == 0 {
+		return edit("В группе пока нет студентов.", kb(row(b("⬅️ Назад", "adm|setup"))))
+	}
+	var sb strings.Builder
+	sb.WriteString("✏️ <b>Изменить ФИО</b>\nНажми на студента:\n\n")
+	var rows [][]telego.InlineKeyboardButton
+	for i, s := range students {
+		handle := ""
+		if s.Username != "" {
+			handle = " (@" + s.Username + ")"
+		}
+		sb.WriteString(fmt.Sprintf("%d. %s%s\n", i+1, html.EscapeString(s.FullName), handle))
+		rows = append(rows, row(b(fmt.Sprintf("%d. %s", i+1, s.FullName), "adm|rename_pick|"+strconv.FormatInt(s.ID, 10))))
+	}
+	rows = append(rows, row(b("⬅️ Назад", "adm|setup")))
+	return edit(sb.String(), kb(rows...))
+}
+
+func (h *Handler) cbInviteStudents(ctx context.Context, tgID int64) error {
+	st, err := h.svc.StudentByTelegram(ctx, tgID)
+	if err != nil {
+		return err
+	}
+	groupTitle := ""
+	if g, err := h.svc.Group(ctx, st.GroupID); err == nil {
+		groupTitle = g.Title
+	}
+	inv, err := h.svc.CreateInvite(ctx, application.CreateInviteInput{
+		GroupID: st.GroupID, ActorTelegramID: tgID,
+		Role: domain.RoleStudent, MaxUses: 50, TTL: 24 * time.Hour,
+	})
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf(
+		"🎟 <b>Инвайт для студентов группы «%s»</b>\n\nОтправь боту @%s:\n\n<code>/join %s</code>\n\nДо 50 человек, действует 24 часа.",
+		html.EscapeString(groupTitle), h.botUsername, inv.Code,
+	)
+	_, err = h.send(context.Background(), st.TelegramID, 0, text, nil)
+	return err
+}
+
+func (h *Handler) handleRenameName(ctx context.Context, chatID, tgID int64, state, text string) error {
+	parts := strings.SplitN(state, "|", 2)
+	if len(parts) < 2 {
+		h.setState(tgID, "")
+		return nil
+	}
+	id, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		h.setState(tgID, "")
+		return nil
+	}
+	name := strings.TrimSpace(text)
+	if len([]rune(name)) < 2 {
+		return h.reply(ctx, chatID, "Слишком короткое ФИО. Введи ещё раз:")
+	}
+	if err := h.svc.RenameStudent(ctx, id, name); err != nil {
+		h.setState(tgID, "")
+		return h.reply(ctx, chatID, errorText(err))
+	}
+	h.setState(tgID, "")
+	return h.reply(ctx, chatID, fmt.Sprintf("✅ ФИО изменено на <b>%s</b>.", html.EscapeString(name)))
 }

@@ -110,6 +110,7 @@ type QueueLine struct {
 	Position   int
 	StudentID  int64
 	TelegramID int64
+	Username   string
 	FullName   string
 	IsPresent  bool
 }

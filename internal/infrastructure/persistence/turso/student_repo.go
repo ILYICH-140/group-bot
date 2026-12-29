@@ -12,12 +12,12 @@ type StudentRepo struct{ db *sql.DB }
 
 func NewStudentRepo(db *sql.DB) *StudentRepo { return &StudentRepo{db: db} }
 
-const studentCols = `id, group_id, telegram_id, full_name, role, is_trusted, is_ill, remind_enabled, last_morning_msg`
+const studentCols = `id, group_id, telegram_id, username, full_name, role, is_trusted, is_ill, remind_enabled, last_morning_msg`
 
 func scanStudent(row interface{ Scan(dest ...any) error }) (domain.Student, error) {
 	var s domain.Student
 	var role string
-	err := row.Scan(&s.ID, &s.GroupID, &s.TelegramID, &s.FullName, &role, &s.IsTrusted, &s.IsIll, &s.RemindEnabled, &s.LastMorningMsg)
+	err := row.Scan(&s.ID, &s.GroupID, &s.TelegramID, &s.Username, &s.FullName, &role, &s.IsTrusted, &s.IsIll, &s.RemindEnabled, &s.LastMorningMsg)
 	if err != nil {
 		return domain.Student{}, err
 	}
@@ -27,9 +27,9 @@ func scanStudent(row interface{ Scan(dest ...any) error }) (domain.Student, erro
 
 func (r *StudentRepo) Create(ctx context.Context, s domain.Student) (domain.Student, error) {
 	res, err := r.db.ExecContext(ctx,
-		`INSERT INTO students (group_id, telegram_id, full_name, role, is_trusted, is_ill, remind_enabled, last_morning_msg)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.GroupID, s.TelegramID, s.FullName, string(s.Role), s.IsTrusted, s.IsIll, s.RemindEnabled, s.LastMorningMsg)
+		`INSERT INTO students (group_id, telegram_id, username, full_name, role, is_trusted, is_ill, remind_enabled, last_morning_msg)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.GroupID, s.TelegramID, s.Username, s.FullName, string(s.Role), s.IsTrusted, s.IsIll, s.RemindEnabled, s.LastMorningMsg)
 	if err != nil {
 		return domain.Student{}, err
 	}
@@ -108,9 +108,9 @@ func (r *StudentRepo) ListByGroup(ctx context.Context, groupID int64) ([]domain.
 
 func (r *StudentRepo) Update(ctx context.Context, s domain.Student) error {
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE students SET full_name = ?, role = ?, is_trusted = ?, is_ill = ?, remind_enabled = ?, last_morning_msg = ?
-		 WHERE id = ?`,
-		s.FullName, string(s.Role), s.IsTrusted, s.IsIll, s.RemindEnabled, s.LastMorningMsg, s.ID)
+		`UPDATE students SET full_name = ?, username = ?, role = ?, is_trusted = ?, is_ill = ?, remind_enabled = ?, last_morning_msg = ?
+		WHERE id = ?`,
+		s.FullName, s.Username, string(s.Role), s.IsTrusted, s.IsIll, s.RemindEnabled, s.LastMorningMsg, s.ID)
 	return err
 }
 

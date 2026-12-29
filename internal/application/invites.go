@@ -73,7 +73,7 @@ func (s *Service) RevokeInvite(ctx context.Context, groupID, actorTG int64, code
 	return s.invites.Revoke(ctx, code)
 }
 
-func (s *Service) JoinByInvite(ctx context.Context, code string, tgID int64, fullName string) (domain.Student, error) {
+func (s *Service) JoinByInvite(ctx context.Context, code string, tgID int64, fullName, username string) (domain.Student, error) {
 	inv, err := s.invites.GetByCode(ctx, code)
 	if err != nil {
 		return domain.Student{}, err
@@ -98,6 +98,7 @@ func (s *Service) JoinByInvite(ctx context.Context, code string, tgID int64, ful
 	return s.students.Create(ctx, domain.Student{
 		GroupID:       consumed.GroupID,
 		TelegramID:    tgID,
+		Username:      username,
 		FullName:      fullName,
 		Role:          consumed.Role,
 		RemindEnabled: true,

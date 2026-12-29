@@ -43,3 +43,12 @@ func (s *Service) SetIll(ctx context.Context, tgID int64, ill bool, date string)
 	s.refreshQueuesForDate(ctx, st.GroupID, date)
 	return nil
 }
+
+func (s *Service) RenameStudent(ctx context.Context, studentID int64, fullName string) error {
+	st, err := s.students.GetByID(ctx, studentID)
+	if err != nil {
+		return err
+	}
+	st.FullName = fullName
+	return s.students.Update(ctx, st)
+}
