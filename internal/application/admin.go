@@ -151,3 +151,51 @@ func roleNotifyText(newRole, oldRole domain.Role) string {
 		return "👤 Ты снова обычный студент."
 	}
 }
+
+// RemoveStudent удаляет студента из группы (hard delete, каскадом уходят очередь и посещаемость).
+// Владелец — любого, кроме себя; admin — в своей группе, кроме себя и admin.
+func (s *Service) RemoveStudent(ctx context.Context, groupID, actorTG, studentID int64) error {
+	isOwner := s.IsOwner(actorTG)
+	if !isOwner {
+		actor, err := s.actor(ctx, groupID, actorTG)
+		if err != nil {
+			return err
+		}
+		if !actor.IsAdmin() {
+			return domain.ErrUnauthorized
+		}
+	}
+	target, err := s.students.GetByID(ctx, studentID)
+	if err != nil {
+		return err
+	}
+	if target.GroupID != groupID {
+		return domain.ErrStudentNotFound
+	}
+	if target.TelegramID == actorTG {
+		return domain.ErrUnauthorized
+	}
+	if target.TelegramID == s.ownerID {
+		return domain.ErrUnauthorized
+	}
+	if !isOwner && target.Role == domain.RoleAdmin {
+		return domain.ErrUnauthorized
+	}
+
+	if err := s.students.Delete(ctx, studentID); err != nil {
+		return err
+	}
+	if s.notifier != nil {
+		title := ""
+		if g, err := s.groups.Get(ctx, groupID); err == nil {
+			title = g.Title
+		}
+		msg := "🚫 Тебя удалили из группы"
+		if title != "" {
+			msg += " «" + title + "»"
+		}
+		msg += ". Доступ к боту закрыт."
+		_ = s.notifier.Send(ctx, target.TelegramID, msg)
+	}
+	return nil
+}

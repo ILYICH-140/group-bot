@@ -998,6 +998,33 @@ func (h *Handler) cbOwner(ctx context.Context, tgID int64, parts []string, edit 
 			return err
 		}
 		return h.cbOwnerMemberCard(ctx, tgID, parts[2], parts[3], edit)
+	case "member_remove":
+		if len(parts) < 4 {
+			return nil
+		}
+		gid, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		sid, err := strconv.ParseInt(parts[3], 10, 64)
+		if err != nil {
+			return err
+		}
+		if !h.confirmOnce(tgID, "member_remove|"+parts[2]+"|"+parts[3]) {
+			target, err := h.svc.StudentByID(ctx, sid)
+			if err != nil {
+				return err
+			}
+			return edit(fmt.Sprintf("🚫 Удалить <b>%s</b> из группы?\n\nДоступ к боту пропадёт, запись в очередях и посещаемость удалятся.\n\nНажми «Да, удалить» ещё раз в течение 5 сек.",
+				html.EscapeString(target.FullName)), kb(
+				row(b("🚫 Да, удалить", "own|member_remove|"+parts[2]+"|"+parts[3])),
+				row(b("⬅️ Отмена", "own|member|"+parts[2]+"|"+parts[3])),
+			))
+		}
+		if err := h.svc.RemoveStudent(ctx, gid, tgID, sid); err != nil {
+			return err
+		}
+		return h.cbOwnerMembers(ctx, tgID, parts[2], edit)
 	}
 	return nil
 }
@@ -1199,6 +1226,29 @@ func (h *Handler) cbAdmin(ctx context.Context, tgID int64, parts []string, edit 
 		}
 		role := domain.Role(parts[3])
 		if err := h.svc.SetRole(ctx, st.GroupID, tgID, id, role); err != nil {
+			return err
+		}
+		return h.cbAdminRoles(ctx, tgID, edit)
+	case "remove":
+		if len(parts) < 3 {
+			return nil
+		}
+		id, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		if !h.confirmOnce(tgID, "remove|"+parts[2]) {
+			target, err := h.svc.StudentByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			return edit(fmt.Sprintf("🚫 Удалить <b>%s</b> из группы?\n\nДоступ к боту пропадёт, запись в очередях и посещаемость удалятся.\n\nНажми «Да, удалить» ещё раз в течение 5 сек.",
+				html.EscapeString(target.FullName)), kb(
+				row(b("🚫 Да, удалить", "adm|remove|"+parts[2])),
+				row(b("⬅️ Отмена", "adm|role_pick|"+parts[2])),
+			))
+		}
+		if err := h.svc.RemoveStudent(ctx, st.GroupID, tgID, id); err != nil {
 			return err
 		}
 		return h.cbAdminRoles(ctx, tgID, edit)
@@ -1795,6 +1845,9 @@ func (h *Handler) cbAdminRolePick(ctx context.Context, tgID, studentID int64, ed
 	if target.Role != domain.RoleStudent {
 		rows = append(rows, row(b("👤 Сделать студентом", "adm|role_set|"+strconv.FormatInt(target.ID, 10)+"|student")))
 	}
+	if target.Role != domain.RoleAdmin && target.TelegramID != tgID {
+		rows = append(rows, row(b("🚫 Удалить из группы", "adm|remove|"+strconv.FormatInt(target.ID, 10))))
+	}
 	rows = append(rows, row(b("⬅️ Назад", "adm|roles")))
 	return edit(text, kb(rows...))
 }
@@ -1848,6 +1901,9 @@ func (h *Handler) cbOwnerMemberCard(ctx context.Context, tgID int64, gidStr, sid
 	}
 	if target.Role != domain.RoleStudent {
 		rows = append(rows, row(b("👤 Сделать студентом", "own|member_set|"+gidStr+"|"+sidStr+"|student")))
+	}
+	if target.TelegramID != tgID {
+		rows = append(rows, row(b("🚫 Удалить из группы", "own|member_remove|"+gidStr+"|"+sidStr)))
 	}
 	rows = append(rows, row(b("⬅️ К участникам", "own|members|"+gidStr)))
 	return edit(text, kb(rows...))
