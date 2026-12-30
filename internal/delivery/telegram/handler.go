@@ -1693,13 +1693,13 @@ func (h *Handler) cbInviteStudents(ctx context.Context, tgID int64) error {
 	}
 	inv, err := h.svc.CreateInvite(ctx, application.CreateInviteInput{
 		GroupID: st.GroupID, ActorTelegramID: tgID,
-		Role: domain.RoleStudent, MaxUses: 50, TTL: 24 * time.Hour,
+		Role: domain.RoleStudent, MaxUses: 50, TTL: 7 * 24 * time.Hour,
 	})
 	if err != nil {
 		return err
 	}
 	text := fmt.Sprintf(
-		"🎟 <b>Инвайт для студентов группы «%s»</b>\n\nОтправь боту @%s:\n\n<code>/join %s</code>\n\nДо 50 человек, действует 24 часа.",
+		"🎟 <b>Инвайт для студентов группы «%s»</b>\n\nОтправь боту @%s:\n\n<code>/join %s</code>\n\nДо 50 человек, действует 7 дней.",
 		html.EscapeString(groupTitle), h.botUsername, inv.Code,
 	)
 	_, err = h.send(context.Background(), st.TelegramID, 0, text, nil)
