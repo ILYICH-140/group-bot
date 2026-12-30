@@ -282,3 +282,20 @@ func (s *Service) buildQueueView(ctx context.Context, q domain.Queue) (QueueView
 	}
 	return QueueView{Group: group, Queue: q, Lines: lines}, nil
 }
+
+// QueuePosition возвращает позицию студента в очереди или 0, если он не в очереди.
+func (s *Service) QueuePosition(ctx context.Context, queueID, tgID int64) (int, error) {
+	q, err := s.queues.Get(ctx, queueID)
+	if err != nil {
+		return 0, err
+	}
+	st, err := s.students.GetByTelegram(ctx, q.GroupID, tgID)
+	if err != nil {
+		return 0, err
+	}
+	pos, err := s.entries.Position(ctx, q.ID, st.ID)
+	if err != nil {
+		return 0, nil // не в очереди — не ошибка
+	}
+	return pos, nil
+}

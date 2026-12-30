@@ -617,14 +617,14 @@ func ownerRootPanel(hasAdmin bool) (string, *telego.InlineKeyboardMarkup) {
 
 func adminSetupPanel(backCallback string) (string, *telego.InlineKeyboardMarkup) {
 	rows := [][]telego.InlineKeyboardButton{
-		row(b("✏️ Изменить ФИО", "adm|rename"), b("🎟 Инвайт студентам", "adm|invite_students")),
+		row(b("✏️ Изменить ФИО", "adm|rename"), b("🎭 Назначить роль", "adm|roles")),
+		row(b("🎟 Инвайт студентам", "adm|invite_students")),
 	}
 	if backCallback != "" {
 		rows = append(rows, row(b("⬅️ Назад", backCallback)))
 	}
 	return "👑 <b>Панель старосты</b>\nВыбери действие:", kb(rows...)
 }
-
 func (h *Handler) cbAttendance(ctx context.Context, tgID int64, parts []string, edit func(string, *telego.InlineKeyboardMarkup) error, toast *string) error {
 	action := parts[1]
 	switch action {
@@ -971,6 +971,33 @@ func (h *Handler) cbOwner(ctx context.Context, tgID int64, parts []string, edit 
 			return nil
 		}
 		return h.cbOwnerGroupCard(ctx, tgID, parts[2], edit)
+	case "members":
+		if len(parts) < 3 {
+			return nil
+		}
+		return h.cbOwnerMembers(ctx, tgID, parts[2], edit)
+	case "member":
+		if len(parts) < 4 {
+			return nil
+		}
+		return h.cbOwnerMemberCard(ctx, tgID, parts[2], parts[3], edit)
+	case "member_set":
+		if len(parts) < 5 {
+			return nil
+		}
+		gid, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		sid, err := strconv.ParseInt(parts[3], 10, 64)
+		if err != nil {
+			return err
+		}
+		role := domain.Role(parts[4])
+		if err := h.svc.SetRole(ctx, gid, tgID, sid, role); err != nil {
+			return err
+		}
+		return h.cbOwnerMemberCard(ctx, tgID, parts[2], parts[3], edit)
 	}
 	return nil
 }
@@ -1008,13 +1035,13 @@ func (h *Handler) cbOwnerGroupCard(ctx context.Context, tgID int64, idStr string
 	}
 	text := fmt.Sprintf("👥 <b>%s</b> (id=%d)", html.EscapeString(g.Title), g.ID)
 	markup := kb(
+		row(b("👥 Участники", "own|members|"+idStr)),
 		row(b("🎟 Инвайт старосте", "own|invite|"+idStr)),
 		row(b("🗑 Удалить", "own|delete_confirm|"+idStr)),
 		row(b("⬅️ К группам", "own|groups")),
 	)
 	return edit(text, markup)
 }
-
 func (h *Handler) cbOwnerInviteList(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
 	groups, err := h.svc.Groups(ctx)
 	if err != nil {
@@ -1151,6 +1178,30 @@ func (h *Handler) cbAdmin(ctx context.Context, tgID int64, parts []string, edit 
 		return edit("✍️ Введи новое ФИО для студента:", nil)
 	case "invite_students":
 		return h.cbInviteStudents(ctx, tgID)
+	case "roles":
+		return h.cbAdminRoles(ctx, tgID, edit)
+	case "role_pick":
+		if len(parts) < 3 {
+			return nil
+		}
+		id, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		return h.cbAdminRolePick(ctx, tgID, id, edit)
+	case "role_set":
+		if len(parts) < 4 {
+			return nil
+		}
+		id, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		role := domain.Role(parts[3])
+		if err := h.svc.SetRole(ctx, st.GroupID, tgID, id, role); err != nil {
+			return err
+		}
+		return h.cbAdminRoles(ctx, tgID, edit)
 	}
 	return nil
 }
@@ -1311,6 +1362,12 @@ func (h *Handler) cbQueue(
 			}
 			resErr = err
 		case "leave":
+			pos, _ := h.svc.QueuePosition(ctx, id, tgID)
+			if pos == 0 {
+				*toast = "Сначала встань в очередь"
+				*alert = true
+				return nil
+			}
 			if !h.confirmOnce(tgID, "leave|"+parts[2]) {
 				*toast = "Нажми «Выйти» ещё раз за 5 сек"
 				*alert = true
@@ -1326,14 +1383,20 @@ func (h *Handler) cbQueue(
 			}
 			resErr = err
 		case "skip":
+			pos, _ := h.svc.QueuePosition(ctx, id, tgID)
+			if pos == 0 {
+				*toast = "Сначала встань в очередь"
+				*alert = true
+				return nil
+			}
 			if !h.confirmOnce(tgID, "skip|"+parts[2]) {
 				*toast = "Нажми «Пропустить» ещё раз за 5 сек"
 				*alert = true
 				return nil
 			}
-			pos, err := h.svc.SkipQueue(ctx, id, tgID)
+			newPos, err := h.svc.SkipQueue(ctx, id, tgID)
 			if err == nil {
-				*toast = fmt.Sprintf("⏬ Ты пропустил место, теперь #%d", pos)
+				*toast = fmt.Sprintf("⏬ Ты пропустил место, теперь #%d", newPos)
 			}
 			resErr = err
 		}
@@ -1664,4 +1727,128 @@ func (h *Handler) handleRenameName(ctx context.Context, chatID, tgID int64, stat
 	}
 	h.setState(tgID, "")
 	return h.reply(ctx, chatID, fmt.Sprintf("✅ ФИО изменено на <b>%s</b>.", html.EscapeString(name)))
+}
+
+func roleIcon(r domain.Role) string {
+	switch r {
+	case domain.RoleAdmin:
+		return "👑"
+	case domain.RoleDeputy:
+		return "🛡️"
+	default:
+		return "👤"
+	}
+}
+
+func roleLabel(r domain.Role) string {
+	switch r {
+	case domain.RoleAdmin:
+		return "Староста"
+	case domain.RoleDeputy:
+		return "Зам"
+	default:
+		return "Студент"
+	}
+}
+
+func (h *Handler) cbAdminRoles(ctx context.Context, tgID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	st, err := h.svc.StudentByTelegram(ctx, tgID)
+	if err != nil {
+		return err
+	}
+	if !st.IsAdmin() {
+		return domain.ErrUnauthorized
+	}
+	students, err := h.svc.StudentsByGroup(ctx, st.GroupID)
+	if err != nil {
+		return err
+	}
+	var rows [][]telego.InlineKeyboardButton
+	for _, s := range students {
+		label := fmt.Sprintf("%s %s", roleIcon(s.Role), s.FullName)
+		rows = append(rows, row(b(label, "adm|role_pick|"+strconv.FormatInt(s.ID, 10))))
+	}
+	rows = append(rows, row(b("⬅️ Назад", "adm|setup")))
+	return edit("🎭 <b>Назначить роль</b>\nВыбери студента:", kb(rows...))
+}
+
+func (h *Handler) cbAdminRolePick(ctx context.Context, tgID, studentID int64, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	st, err := h.svc.StudentByTelegram(ctx, tgID)
+	if err != nil {
+		return err
+	}
+	if !st.IsAdmin() {
+		return domain.ErrUnauthorized
+	}
+	target, err := h.svc.StudentByID(ctx, studentID)
+	if err != nil {
+		return err
+	}
+	if target.GroupID != st.GroupID {
+		return domain.ErrStudentNotFound
+	}
+	text := fmt.Sprintf("🎭 <b>%s</b> (%s)\nВыбери роль:", html.EscapeString(target.FullName), roleLabel(target.Role))
+	rows := [][]telego.InlineKeyboardButton{}
+	if target.Role != domain.RoleDeputy {
+		rows = append(rows, row(b("🛡️ Сделать замом", "adm|role_set|"+strconv.FormatInt(target.ID, 10)+"|deputy")))
+	}
+	if target.Role != domain.RoleStudent {
+		rows = append(rows, row(b("👤 Сделать студентом", "adm|role_set|"+strconv.FormatInt(target.ID, 10)+"|student")))
+	}
+	rows = append(rows, row(b("⬅️ Назад", "adm|roles")))
+	return edit(text, kb(rows...))
+}
+
+func (h *Handler) cbOwnerMembers(ctx context.Context, tgID int64, idStr string, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	if tgID != h.ownerID {
+		return domain.ErrUnauthorized
+	}
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		return err
+	}
+	g, err := h.svc.Group(ctx, id)
+	if err != nil {
+		return err
+	}
+	students, err := h.svc.StudentsByGroup(ctx, id)
+	if err != nil {
+		return err
+	}
+	var rows [][]telego.InlineKeyboardButton
+	for _, s := range students {
+		label := fmt.Sprintf("%s %s", roleIcon(s.Role), s.FullName)
+		rows = append(rows, row(b(label, "own|member|"+idStr+"|"+strconv.FormatInt(s.ID, 10))))
+	}
+	rows = append(rows, row(b("⬅️ К группе", "own|group|"+idStr)))
+	text := fmt.Sprintf("👥 <b>Участники группы «%s»</b>\nНажми на студента, чтобы изменить роль:", html.EscapeString(g.Title))
+	return edit(text, kb(rows...))
+}
+
+func (h *Handler) cbOwnerMemberCard(ctx context.Context, tgID int64, gidStr, sidStr string, edit func(string, *telego.InlineKeyboardMarkup) error) error {
+	if tgID != h.ownerID {
+		return domain.ErrUnauthorized
+	}
+	sid, err := strconv.ParseInt(sidStr, 10, 64)
+	if err != nil {
+		return err
+	}
+	target, err := h.svc.StudentByID(ctx, sid)
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("👤 <b>%s</b>\nТекущая роль: %s %s\n\nВыбери новую роль:",
+		html.EscapeString(target.FullName), roleIcon(target.Role), roleLabel(target.Role))
+	rows := [][]telego.InlineKeyboardButton{}
+	if target.Role != domain.RoleAdmin {
+		rows = append(rows, row(b("👑 Сделать старостой", "own|member_set|"+gidStr+"|"+sidStr+"|admin")))
+	}
+	if target.Role != domain.RoleDeputy {
+		rows = append(rows, row(b("🛡️ Сделать замом", "own|member_set|"+gidStr+"|"+sidStr+"|deputy")))
+	}
+	if target.Role != domain.RoleStudent {
+		rows = append(rows, row(b("👤 Сделать студентом", "own|member_set|"+gidStr+"|"+sidStr+"|student")))
+	}
+	rows = append(rows, row(b("⬅️ К участникам", "own|members|"+gidStr)))
+	return edit(text, kb(rows...))
 }
